@@ -1,11 +1,10 @@
 import './style.css'
 import { basicSetup } from 'codemirror'
 import { EditorView, keymap } from '@codemirror/view'
-import { Compartment, Prec } from '@codemirror/state'
+import { Compartment, Prec, EditorState } from '@codemirror/state'
 import { HighlightStyle, indentUnit, syntaxHighlighting } from '@codemirror/language'
 import { tags as t } from '@lezer/highlight'
 import { completeAnyWord } from '@codemirror/autocomplete'
-import { EditorState } from '@codemirror/state'
 import { cpp } from '@codemirror/lang-cpp'
 import { java } from '@codemirror/lang-java'
 import { python } from '@codemirror/lang-python'
@@ -20,10 +19,52 @@ import { decodeShare, encodeShare, normalize, sameOutput, type Verdict } from '.
 import { inject } from '@vercel/analytics'
 
 type Test = { input: string; expected: string }
-type Outcome = { verdict: Verdict | 'ran' | 'running'; result?: RunResult }
+type Outcome = { verdict: Verdict | 'ran' | 'running'; result?: RunResult; expected?: string }
+type RightTab = 'all' | 'io' | 'tests'
+type MobileView = 'editor' | 'io' | 'tests'
+type Theme = 'auto' | 'dark' | 'light'
+type BoxSurface = 'glass' | 'editorial' | 'hairline' | 'frameless'
+type BoxFont = 'mono' | 'editorial' | 'clean'
+type LayoutMode = 'split-left' | 'split-right'
+
+type StudioPrefs = {
+  theme: Theme
+  fontSize: number
+  surface: BoxSurface
+  font: BoxFont
+  leading: string
+  radius: string
+  padding: string
+  lines: boolean
+  wrap: boolean
+  ghost: boolean
+  dim: boolean
+  layout: LayoutMode
+}
+
+const DEFAULT_STUDIO: StudioPrefs = {
+  theme: 'auto',
+  fontSize: 14,
+  surface: 'frameless',
+  font: 'mono',
+  leading: '1.65',
+  radius: '12px',
+  padding: '18px',
+  lines: true,
+  wrap: false,
+  ghost: false,
+  dim: false,
+  layout: 'split-left',
+}
 
 const NAMES: Record<Lang, string> = {
   cpp: 'C++', c: 'C', java: 'Java', python: 'Python', js: 'JavaScript', ts: 'TypeScript', go: 'Go', ruby: 'Ruby', php: 'PHP',
+}
+const LANG_TAGS: Record<Lang, string> = {
+  c: 'C', cpp: 'C++', java: 'JAVA', python: 'PY', js: 'JS', ts: 'TS', go: 'GO', ruby: 'RB', php: 'PHP',
+}
+const FILE_NAMES: Record<Lang, string> = {
+  cpp: 'solution.cpp', c: 'solution.c', java: 'Main.java', python: 'solution.py', js: 'solution.js', ts: 'solution.ts', go: 'main.go', ruby: 'solution.rb', php: 'solution.php',
 }
 const TIME_LIMIT: Record<Lang, number> = { c: 2000, cpp: 2000, java: 5000, python: 5000, js: 5000, ts: 5000, go: 5000, ruby: 5000, php: 5000 }
 const TEMPLATES: Record<Lang, string> = {
@@ -101,6 +142,7 @@ echo $a + $b, "\\n";
 const VERDICT_TEXT: Record<Outcome['verdict'], string> = {
   AC: 'Accepted', WA: 'Wrong answer', TLE: 'Time limit exceeded', RE: 'Runtime error', CE: 'Compile error', ran: 'Finished', running: 'Running',
 }
+const FONT_SIZES = [13, 14, 16, 20]
 
 // ---- state (persisted per browser) ----
 const load = <T>(key: string, fallback: T): T => {
@@ -120,6 +162,13 @@ let outcomes: (Outcome | undefined)[] = []
 let cache: { key: string; prepared: Prepared } | undefined
 let busy = false
 const started = new Set<Lang>()
+let previousWorkspace: {
+  prevLang: Lang
+  prevCode: string
+  targetLang: Lang
+  targetPrevCode: string
+  prevTests: Test[]
+} | null = null
 
 // Registered early, and awaited before the first run so the toolchains are cached for offline use.
 const serviceWorkerReady: Promise<unknown> =
@@ -135,37 +184,93 @@ const serviceWorkerReady: Promise<unknown> =
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T
 const statusEl = $('#status')
 const compileErrorEl = $('#compile-error')
+const progressStripEl = $('#progress-strip')
+const progressFillEl = $('#progress-fill')
 const listEl = $('#test-list')
 const runnerEl = $('#runner')
 const stdinEl = $<HTMLTextAreaElement>('#stdin')
+const clearInputBtn = $<HTMLButtonElement>('#clear-input')
+const workbenchEl = $('.workbench')
+const editorWellEl = $('.editor-well')
+const rightWorkbenchEl = $('.right-workbench')
+const resizerEl = $('#pane-resizer')
+const textboxShellEl = $('#textbox-shell')
+const testsTabPillEl = $('#tests-tab-pill')
+const mobileTestCountEl = $('#mobile-test-count')
+const prefersReducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+
 const setStatus = (text: string) => { statusEl.textContent = text }
+const persist = (key: string, value: unknown, label = 'changes') => {
+  if (!save(key, value)) setStatus(`Storage is full; ${label} may not survive a page reload.`)
+}
+const clearUrlHashIfShared = () => {
+  if (location.hash.length > 1) history.replaceState(null, '', location.pathname + location.search)
+}
+const jumpButton = (btn: HTMLElement) => {
+  btn.classList.remove('pressed')
+  void btn.offsetWidth
+  btn.classList.add('pressed')
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+// ---- CSS Sliding Bubble Helper ----
+function moveBubble(bubble: HTMLElement, target: HTMLElement | null, animated: boolean) {
+  if (!target) {
+    bubble.style.opacity = '0'
+    return
+  }
+  const x = target.offsetLeft
+  const y = target.offsetTop
+  const w = target.offsetWidth
+  const h = target.offsetHeight
+  if (!animated || prefersReducedMotion()) {
+    bubble.style.transition = 'none'
+    bubble.style.opacity = '1'
+    bubble.style.transform = `translate3d(${x}px, ${y}px, 0)`
+    bubble.style.width = `${w}px`
+    bubble.style.height = `${h}px`
+    void bubble.offsetWidth
+    bubble.style.transition = ''
+    return
+  }
+  bubble.style.opacity = '1'
+  bubble.style.transform = `translate3d(${x}px, ${y}px, 0)`
+  bubble.style.width = `${w}px`
+  bubble.style.height = `${h}px`
+}
 
 // ---- editor ----
 // Colors come from CSS variables in style.css, so the light and dark themes need no code here.
 const highlight = HighlightStyle.define([
-  { tag: [t.keyword, t.controlKeyword, t.modifier, t.operatorKeyword], color: 'var(--syn-keyword)' },
-  { tag: [t.string, t.character], color: 'var(--syn-string)' },
-  { tag: [t.number, t.bool, t.null], color: 'var(--syn-number)' },
-  { tag: [t.comment, t.lineComment, t.blockComment], color: 'var(--syn-comment)', fontStyle: 'italic' },
-  { tag: [t.typeName, t.className, t.namespace], color: 'var(--syn-type)' },
-  { tag: [t.processingInstruction, t.macroName], color: 'var(--syn-macro)' },
+  { tag: [t.keyword, t.controlKeyword, t.definitionKeyword, t.moduleKeyword, t.modifier, t.operatorKeyword], color: 'var(--syn-keyword)' },
+  { tag: [t.string, t.character, t.special(t.string)], color: 'var(--syn-string)' },
+  { tag: [t.number, t.bool, t.null, t.atom], color: 'var(--syn-number)' },
+  { tag: [t.comment, t.lineComment, t.blockComment, t.docComment], color: 'var(--syn-comment)', fontStyle: 'italic' },
+  { tag: [t.typeName, t.className, t.namespace, t.standard(t.typeName)], color: 'var(--syn-type)' },
+  { tag: [t.processingInstruction, t.macroName, t.meta], color: 'var(--syn-macro)' },
   { tag: [t.function(t.variableName), t.function(t.propertyName), t.definition(t.function(t.variableName))], color: 'var(--syn-function)' },
+  { tag: [t.variableName, t.propertyName], color: 'var(--syn-variable)' },
+  { tag: [t.operator, t.punctuation], color: 'var(--syn-operator)' },
 ])
 const theme = EditorView.theme({
   '&': { color: 'var(--paper)', backgroundColor: 'transparent', fontSize: 'var(--code-size)' },
-  '.cm-content': { fontFamily: 'var(--font-code)', caretColor: 'var(--caret)', padding: '12px 0' },
-  '.cm-scroller': { fontFamily: 'var(--font-code)', lineHeight: '1.55' },
-  '.cm-gutters': { backgroundColor: 'transparent', color: 'var(--gutter)', border: 'none' },
+  '.cm-content': { fontFamily: 'var(--box-font)', caretColor: 'var(--caret)', padding: '4px 0' },
+  '.cm-scroller': { fontFamily: 'var(--box-font)', lineHeight: 'var(--box-leading)' },
+  '.cm-gutters': { backgroundColor: 'transparent', color: 'var(--gutter)', border: 'none', paddingRight: '10px' },
   '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: 'var(--active-line)' },
   '.cm-cursor': { borderLeftColor: 'var(--caret)', borderLeftWidth: '2px' },
   '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection': { backgroundColor: 'var(--selection) !important' },
   '.cm-matchingBracket': { backgroundColor: 'var(--selection)', outline: 'none' },
-  '.cm-tooltip': { backgroundColor: 'var(--ink-2)', border: '1px solid var(--line)' },
+  '.cm-tooltip': { backgroundColor: 'var(--glass-pop)', backdropFilter: 'blur(16px)', border: '1px solid var(--glass-border)', borderRadius: '12px' },
 })
 // CodeMirror's own defaults (search panel, autocomplete) follow this flag.
 const darkness = new Compartment()
-
 const language = new Compartment()
+const wrapCompartment = new Compartment()
+
 const EDITOR_LANGS: Record<Lang, () => LanguageSupport | ReturnType<typeof StreamLanguage.define>> = {
   c: cpp,
   cpp,
@@ -185,80 +290,132 @@ const view = new EditorView({
   doc: code[lang],
   parent: $('#editor'),
   extensions: [
-    Prec.highest(keymap.of([{ key: 'Mod-Enter', run: () => { runCode(); return true }, shift: () => { runTests(); return true } }])),
+    Prec.highest(keymap.of([
+      { key: 'Mod-Enter', run: () => { jumpButton($('#run')); runCode(); return true }, shift: () => { jumpButton($('#run-all')); runTests(); return true } },
+    ])),
     basicSetup,
     indentUnit.of('    '),
     language.of(languageFor(lang)),
+    wrapCompartment.of([]),
     theme,
     darkness.of(EditorView.darkTheme.of(true)),
     syntaxHighlighting(highlight),
     EditorView.contentAttributes.of({ 'aria-label': 'Code' }),
     EditorView.updateListener.of((u) => {
-      if (!u.docChanged) return
-      code[lang] = u.state.doc.toString()
-      save('code:' + lang, code[lang])
+      if (u.docChanged) {
+        code[lang] = u.state.doc.toString()
+        clearUrlHashIfShared()
+        persist('code:' + lang, code[lang], 'code')
+      }
     }),
   ],
 })
 
-function setLang(next: Lang) {
+const setCompileError = (message?: string) => {
+  if (!message) {
+    compileErrorEl.textContent = ''
+    compileErrorEl.hidden = true
+  } else {
+    compileErrorEl.textContent = message
+    compileErrorEl.hidden = false
+  }
+}
+
+function setLang(next: Lang, clearStatus = true) {
   lang = next
   save('lang', lang)
   view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: code[lang] }, effects: language.reconfigure(languageFor(lang)) })
   langSelect.value = lang
+  $('#file-name').textContent = FILE_NAMES[lang]
   outcomes = []
-  compileErrorEl.hidden = true
+  setCompileError()
   showRun()
   renderTests()
-  setStatus('')
+  if (clearStatus) setStatus('')
 }
 
-// ---- tests ----
+// ---- tests & character-level diffs ----
 function firstDifference(expected: string, actual: string): string {
   const e = normalize(expected).split('\n')
   const a = normalize(actual).split('\n')
   const clip = (s = '') => (s.length > 60 ? s.slice(0, 57) + '...' : s)
   for (let i = 0; i < Math.max(e.length, a.length); i++) {
     if (e[i] === undefined) return `Extra output from line ${i + 1}: "${clip(a[i])}"`
-    if (a[i] === undefined) return `Output ends early. Line ${i + 1} should be "${clip(e[i])}"`
+    if (a[i] === undefined) return `Missing output from line ${i + 1}: expected "${clip(e[i])}"`
     if (e[i] !== a[i]) return `Line ${i + 1}: expected "${clip(e[i])}", got "${clip(a[i])}"`
   }
   return ''
 }
 
+function renderCharDiffHtml(expectedLine: string, actualLine: string): { expHtml: string; actHtml: string } {
+  const exp = expectedLine ?? ''
+  const act = actualLine ?? ''
+  let prefix = 0
+  while (prefix < exp.length && prefix < act.length && exp[prefix] === act[prefix]) prefix++
+  let expEnd = exp.length
+  let actEnd = act.length
+  while (expEnd > prefix && actEnd > prefix && exp[expEnd - 1] === act[actEnd - 1]) { expEnd--; actEnd-- }
+  return {
+    expHtml: `${escapeHtml(exp.slice(0, prefix))}<mark class="diff-add">${escapeHtml(exp.slice(prefix, expEnd)) || '␣'}</mark>${escapeHtml(exp.slice(expEnd))}`,
+    actHtml: `${escapeHtml(act.slice(0, prefix))}<mark class="diff-del">${escapeHtml(act.slice(prefix, actEnd)) || '␣'}</mark>${escapeHtml(act.slice(actEnd))}`,
+  }
+}
+
+function buildDiffHtml(expected: string, actual: string): string {
+  const e = normalize(expected).split('\n')
+  const a = normalize(actual).split('\n')
+  for (let i = 0; i < Math.max(e.length, a.length); i++) {
+    if ((e[i] ?? '') !== (a[i] ?? '')) {
+      const { expHtml, actHtml } = renderCharDiffHtml(e[i] ?? '', a[i] ?? '')
+      return `<div class="diff-grid"><span>Expected L${i + 1}:</span><code>${expHtml}</code><span>Actual L${i + 1}:</span><code>${actHtml}</code></div>`
+    }
+  }
+  return ''
+}
+
+const syncTestCounts = () => {
+  const total = tests.length
+  testsTabPillEl.textContent = String(total)
+  mobileTestCountEl.textContent = String(total)
+}
+
 function renderTests() {
+  syncTestCounts()
   listEl.replaceChildren(...tests.map((test, i) => {
     const li = document.createElement('li')
     li.className = 'test'
     li.innerHTML = `
       <div class="test-head">
+        <span class="test-index tabular">#${String(i + 1).padStart(2, '0')}</span>
         <span class="test-name">Test ${i + 1}</span>
         <span class="verdict"></span>
-        <span class="time"></span>
-        <button type="button" class="run-one" aria-label="Run test ${i + 1}">Run</button>
-        <button type="button" class="remove" aria-label="Remove test ${i + 1}">Remove</button>
+        <span class="time tabular"></span>
+        <button type="button" class="run-one glass-pill small" aria-label="Run test ${i + 1}">Run</button>
+        <button type="button" class="remove ghost-btn small" aria-label="Remove test ${i + 1}">Remove</button>
       </div>
-      <div class="io">
+      <div class="io-diff-grid">
         <label>Input<textarea class="input" spellcheck="false"></textarea></label>
-        <label>Expected output<textarea class="expected" spellcheck="false" placeholder="Leave empty to just see the output"></textarea></label>
+        <label>Expected output<textarea class="expected" spellcheck="false" placeholder="Leave empty to check stdout"></textarea></label>
       </div>
       <div class="out" hidden>
-        <div class="out-label">Output</div>
+        <div class="out-label">Actual output</div>
         <pre class="stdout"></pre>
         <pre class="stderr"></pre>
         <p class="diff" hidden></p>
+        <div class="diff-visual" hidden></div>
       </div>`
     const input = li.querySelector<HTMLTextAreaElement>('.input')!
     const expected = li.querySelector<HTMLTextAreaElement>('.expected')!
     input.value = test.input
     expected.value = test.expected
-    input.oninput = () => { test.input = input.value; save('tests', tests) }
-    expected.oninput = () => { test.expected = expected.value; save('tests', tests) }
+    input.oninput = () => { test.input = input.value; clearUrlHashIfShared(); persist('tests', tests, 'test edits') }
+    expected.oninput = () => { test.expected = expected.value; clearUrlHashIfShared(); persist('tests', tests, 'test edits') }
     li.querySelector<HTMLButtonElement>('.run-one')!.onclick = () => runTests([i])
     li.querySelector<HTMLButtonElement>('.remove')!.onclick = () => {
       tests.splice(i, 1)
       outcomes.splice(i, 1)
-      save('tests', tests)
+      clearUrlHashIfShared()
+      persist('tests', tests, 'test changes')
       renderTests()
     }
     return li
@@ -272,11 +429,24 @@ const timeText = (o: Outcome) => o.result && o.verdict !== 'TLE' ? `${Math.max(1
 
 function showRun(o?: Outcome) {
   runnerEl.dataset.verdict = o?.verdict ?? ''
-  $('#run-verdict').textContent = o ? VERDICT_TEXT[o.verdict] : ''
+  const verdictEl = $('#run-verdict')
+  verdictEl.textContent = o ? VERDICT_TEXT[o.verdict] : ''
+  verdictEl.dataset.verdict = o?.verdict ?? ''
   $('#run-time').textContent = o ? timeText(o) : ''
-  $('#stdout').textContent = o?.result?.stdout ?? ''
-  $('#download-output').hidden = !o?.result?.stdout
-  $('#stderr').textContent = o?.result?.stderr ?? ''
+
+  const out = o?.result?.stdout ?? ''
+  const err = o?.result?.stderr ?? ''
+  const stdoutEl = $('#stdout')
+  const stderrEl = $('#stderr')
+  const emptyEl = $('#output-empty')
+
+  stdoutEl.textContent = out
+  stdoutEl.hidden = !out
+  emptyEl.hidden = Boolean(out || err || o?.verdict === 'running')
+  stderrEl.textContent = err
+  stderrEl.hidden = !err
+  $('#copy-output').hidden = !out
+  $('#download-output').hidden = !out
 }
 
 function showOutcome(i: number, o: Outcome) {
@@ -284,7 +454,9 @@ function showOutcome(i: number, o: Outcome) {
   const li = listEl.children[i] as HTMLElement | undefined
   if (!li) return
   li.dataset.verdict = o.verdict
-  li.querySelector('.verdict')!.textContent = VERDICT_TEXT[o.verdict]
+  const verdictEl = li.querySelector<HTMLElement>('.verdict')!
+  verdictEl.textContent = VERDICT_TEXT[o.verdict]
+  verdictEl.dataset.verdict = o.verdict
   li.querySelector('.time')!.textContent = timeText(o)
   const out = li.querySelector<HTMLElement>('.out')!
   out.hidden = !o.result
@@ -292,8 +464,14 @@ function showOutcome(i: number, o: Outcome) {
   li.querySelector('.stdout')!.textContent = o.result.stdout
   li.querySelector('.stderr')!.textContent = o.result.stderr
   const diff = li.querySelector<HTMLElement>('.diff')!
+  const diffVis = li.querySelector<HTMLElement>('.diff-visual')!
+  const expectedText = o.expected ?? tests[i].expected
   diff.hidden = o.verdict !== 'WA'
-  if (o.verdict === 'WA') diff.textContent = firstDifference(tests[i].expected, o.result.stdout)
+  diffVis.hidden = o.verdict !== 'WA'
+  if (o.verdict === 'WA') {
+    diff.textContent = firstDifference(expectedText, o.result.stdout)
+    diffVis.innerHTML = buildDiffHtml(expectedText, o.result.stdout)
+  }
 }
 
 function verdictOf(r: RunResult, expected: string): Outcome['verdict'] {
@@ -305,7 +483,10 @@ function verdictOf(r: RunResult, expected: string): Outcome['verdict'] {
 
 function setBusy(on: boolean) {
   busy = on
-  for (const b of document.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('#run, #run-all, #add-test, .run-one, .remove, #lang')) b.disabled = on
+  if (!on) progressStripEl.hidden = true
+  for (const b of document.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('#run, #mobile-run, #run-all, #mobile-run-tests, #add-test, .run-one, .remove, #lang, #restore-workspace')) {
+    b.disabled = on
+  }
 }
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`
@@ -324,10 +505,12 @@ async function compile(runLang: Lang, source: string): Promise<Prepared> {
   started.add(runLang)
   cache = { key, prepared }
   if ('compileError' in prepared) {
-    compileErrorEl.textContent = prepared.compileError
-    compileErrorEl.hidden = false
+    setCompileError(prepared.compileError)
     setStatus('Compile error. Fix the code and run again.')
-  } else setStatus(`Compiled in ${seconds(performance.now() - t0)} on this device.`)
+  } else {
+    setCompileError()
+    setStatus(`Compiled in ${seconds(performance.now() - t0)} on this device.`)
+  }
   return prepared
 }
 
@@ -338,13 +521,13 @@ const crashed = (runLang: Lang, e: unknown) =>
 async function runCode() {
   if (busy) return
   setBusy(true)
-  compileErrorEl.hidden = true
+  setCompileError()
   showRun({ verdict: 'running' })
   const runLang = lang
   try {
     const prepared = await compile(runLang, code[runLang])
     if ('compileError' in prepared) {
-      compileErrorEl.hidden = false
+      setCompileError(prepared.compileError)
       return showRun({ verdict: 'CE' })
     }
     const r = await prepared.run(stdin, TIME_LIMIT[runLang])
@@ -360,26 +543,27 @@ async function runCode() {
 async function runTests(indices = tests.map((_, i) => i)) {
   if (busy || !indices.length) return
   setBusy(true)
-  compileErrorEl.hidden = true
-  for (const i of indices) showOutcome(i, { verdict: 'running' })
+  setCompileError()
+  const snapshot = indices.map((i) => ({ i, input: tests[i].input, expected: tests[i].expected }))
+  for (const tc of snapshot) showOutcome(tc.i, { verdict: 'running' })
   const runLang = lang
   try {
     const prepared = await compile(runLang, code[runLang])
     if ('compileError' in prepared) {
-      compileErrorEl.hidden = false
-      for (const i of indices) showOutcome(i, { verdict: 'CE' })
+      setCompileError(prepared.compileError)
+      for (const tc of snapshot) showOutcome(tc.i, { verdict: 'CE' })
       return
     }
-    for (const i of indices) {
-      const r = await prepared.run(tests[i].input, TIME_LIMIT[runLang])
-      showOutcome(i, { verdict: verdictOf(r, tests[i].expected), result: r })
+    for (const tc of snapshot) {
+      const r = await prepared.run(tc.input, TIME_LIMIT[runLang])
+      showOutcome(tc.i, { verdict: verdictOf(r, tc.expected), result: r, expected: tc.expected })
     }
-    const judged = indices.filter((i) => tests[i].expected.trim())
-    const accepted = judged.filter((i) => outcomes[i]?.verdict === 'AC').length
-    const ran = indices.length === 1 ? 'Ran 1 test' : `Ran ${indices.length} tests`
+    const judged = snapshot.filter((tc) => tc.expected.trim())
+    const accepted = judged.filter((tc) => outcomes[tc.i]?.verdict === 'AC').length
+    const ran = snapshot.length === 1 ? 'Ran 1 test' : `Ran ${snapshot.length} tests`
     setStatus(judged.length ? `${ran}. ${accepted} of ${judged.length} accepted.` : `${ran}. Add expected output to check answers.`)
   } catch (e) {
-    for (const i of indices) if (outcomes[i]?.verdict === 'running') outcomes[i] = undefined
+    for (const tc of snapshot) if (outcomes[tc.i]?.verdict === 'running') outcomes[tc.i] = undefined
     renderTests()
     crashed(runLang, e)
   } finally {
@@ -388,33 +572,333 @@ async function runTests(indices = tests.map((_, i) => i)) {
 }
 
 onCompilerDownload(({ doneLength, totalLength }) => {
-  if (doneLength < totalLength) setStatus(`Downloading the C and C++ compiler: ${Math.round((100 * doneLength) / totalLength)}% of ${Math.round(totalLength / 1e6)} MB. This happens once.`)
-  else setStatus('Compiling...')
+  progressStripEl.hidden = false
+  if (doneLength < totalLength) {
+    const pct = Math.min(100, Math.round((100 * doneLength) / totalLength))
+    progressFillEl.style.width = `${pct}%`
+    setStatus(`Downloading C/C++ compiler: ${pct}% of ${Math.round(totalLength / 1e6)} MB (cached once).`)
+  } else {
+    progressFillEl.style.width = '100%'
+    setStatus('Compiling...')
+  }
 })
 
-// ---- wiring ----
-// ---- display: theme and code font size ----
-type Theme = 'auto' | 'dark' | 'light'
-const systemLight = matchMedia('(prefers-color-scheme: light)')
-const themeSelect = $<HTMLSelectElement>('#theme')
-const fontSelect = $<HTMLSelectElement>('#font-size')
-function applyDisplay(nextTheme: Theme, size: number) {
-  if (nextTheme === 'auto') delete document.documentElement.dataset.theme
-  else document.documentElement.dataset.theme = nextTheme
-  const dark = nextTheme === 'auto' ? !systemLight.matches : nextTheme === 'dark'
-  view.dispatch({ effects: darkness.reconfigure(EditorView.darkTheme.of(dark)) })
-  document.documentElement.style.setProperty('--code-size', size + 'px')
-  themeSelect.value = nextTheme
-  fontSelect.value = String(size)
-}
-fontSelect.replaceChildren(...[12, 13, 14, 15, 16, 18, 20, 22, 24].map((n) => new Option(n + ' px', String(n))))
-const display = () => applyDisplay(load<Theme>('theme', 'auto'), load('fontSize', 14))
-themeSelect.onchange = () => { save('theme', themeSelect.value); display() }
-fontSelect.onchange = () => { save('fontSize', Number(fontSelect.value)); display() }
-systemLight.addEventListener('change', display)
-display()
+// ---- Zen Mode (CSS Transition) ----
+const zenBtn = $<HTMLButtonElement>('#zen-toggle')
 
-// ---- input from a file, output to a file ----
+function setZenMode(on: boolean) {
+  zenBtn.setAttribute('aria-pressed', String(on))
+  workbenchEl.dataset.zen = String(on)
+  save('zen', on)
+  if (on) view.focus()
+}
+
+zenBtn.onclick = () => setZenMode(workbenchEl.dataset.zen !== 'true')
+
+// ---- Tab Switching with Single Bouncy Sliding Bubble ----
+const tabBubbleEl = $('#tab-bubble')
+let tabBubbleInited = false
+
+function syncTabBubble(animated = true) {
+  const activeTab = document.querySelector<HTMLButtonElement>('.wb-tab.active')
+  moveBubble(tabBubbleEl, activeTab, animated && tabBubbleInited)
+  tabBubbleInited = true
+}
+
+function setRightTab(tab: RightTab) {
+  workbenchEl.dataset.rightTab = tab
+  save('rightTab', tab)
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.wb-tab')) {
+    const active = btn.dataset.rightTab === tab
+    btn.classList.toggle('active', active)
+    btn.setAttribute('aria-selected', String(active))
+  }
+  syncTabBubble(true)
+}
+
+for (const btn of document.querySelectorAll<HTMLButtonElement>('.wb-tab')) {
+  btn.onclick = () => setRightTab(btn.dataset.rightTab as RightTab)
+}
+setRightTab(load<RightTab>('rightTab', 'all'))
+
+function setMobileView(mv: MobileView) {
+  workbenchEl.dataset.mobileView = mv
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.mobile-seg-btn')) {
+    btn.classList.toggle('active', btn.dataset.mobileView === mv)
+  }
+}
+for (const btn of document.querySelectorAll<HTMLButtonElement>('.mobile-seg-btn')) {
+  btn.onclick = () => setMobileView(btn.dataset.mobileView as MobileView)
+}
+
+// ---- Resizable Center Splitter ----
+let splitPct = load<number>('splitPct', 58)
+const applySplit = (pct: number) => {
+  splitPct = Math.max(35, Math.min(75, Math.round(pct)))
+  document.documentElement.style.setProperty('--split-left', `${splitPct}%`)
+  resizerEl.setAttribute('aria-valuenow', String(splitPct))
+}
+applySplit(splitPct)
+
+let dragging = false
+resizerEl.addEventListener('pointerdown', (e) => {
+  dragging = true
+  resizerEl.classList.add('dragging')
+  resizerEl.setPointerCapture(e.pointerId)
+  e.preventDefault()
+})
+resizerEl.addEventListener('pointermove', (e) => {
+  if (!dragging) return
+  const rect = workbenchEl.getBoundingClientRect()
+  if (!rect.width) return
+  const rawPct = ((e.clientX - rect.left) / rect.width) * 100
+  applySplit(studio.layout === 'split-right' ? 100 - rawPct : rawPct)
+})
+const endDrag = () => {
+  if (!dragging) return
+  dragging = false
+  resizerEl.classList.remove('dragging')
+  save('splitPct', splitPct)
+}
+resizerEl.addEventListener('pointerup', endDrag)
+resizerEl.addEventListener('pointercancel', endDrag)
+resizerEl.addEventListener('keydown', (e) => {
+  const dir = studio.layout === 'split-right' ? -1 : 1
+  if (e.key === 'ArrowLeft') { e.preventDefault(); applySplit(splitPct - 2 * dir); save('splitPct', splitPct) }
+  if (e.key === 'ArrowRight') { e.preventDefault(); applySplit(splitPct + 2 * dir); save('splitPct', splitPct) }
+})
+
+// ---- display: theme, font size, and appearance ----
+const studio: StudioPrefs = {
+  ...DEFAULT_STUDIO,
+  ...load<Partial<StudioPrefs>>('studio:v2', {}),
+  theme: load<Theme>('theme', DEFAULT_STUDIO.theme),
+  fontSize: load<number>('fontSize', DEFAULT_STUDIO.fontSize),
+}
+
+const FONT_STACKS: Record<BoxFont, string> = {
+  mono: '"JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace',
+  editorial: '"Instrument Serif", Georgia, "Times New Roman", serif',
+  clean: '"Plus Jakarta Sans", system-ui, -apple-system, sans-serif',
+}
+
+const systemDark = matchMedia('(prefers-color-scheme: dark)')
+const themeBubbleEl = $('#theme-bubble')
+let themeBubbleInited = false
+
+function applyStudio(next: StudioPrefs) {
+  Object.assign(studio, next)
+  if (next.theme === 'auto') delete document.documentElement.dataset.theme
+  else document.documentElement.dataset.theme = next.theme
+
+  const dark = next.theme === 'auto' ? systemDark.matches : next.theme === 'dark'
+  document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
+  const meta = document.querySelector('meta[name="theme-color"]')
+  if (meta) meta.setAttribute('content', dark ? '#09090a' : '#d9d6ce')
+
+  view.dispatch({
+    effects: [
+      darkness.reconfigure(EditorView.darkTheme.of(dark)),
+      wrapCompartment.reconfigure(next.wrap ? EditorView.lineWrapping : []),
+    ],
+  })
+
+  const root = document.documentElement.style
+  root.setProperty('--code-size', `${next.fontSize}px`)
+  root.setProperty('--box-font', FONT_STACKS[next.font])
+  root.setProperty('--box-leading', next.leading)
+  root.setProperty('--box-radius', next.radius)
+  root.setProperty('--box-padding', next.padding)
+
+  textboxShellEl.dataset.surface = next.surface
+  workbenchEl.dataset.layout = next.layout
+  document.body.dataset.lines = String(next.lines)
+  document.body.dataset.ghost = String(next.ghost)
+  document.body.dataset.dim = String(next.dim)
+
+  let activeThemeBtn: HTMLButtonElement | null = null
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.theme-seg')) {
+    const active = btn.dataset.themeVal === next.theme
+    btn.classList.toggle('active', active)
+    btn.setAttribute('aria-pressed', String(active))
+    if (active) activeThemeBtn = btn
+  }
+  moveBubble(themeBubbleEl, activeThemeBtn, themeBubbleInited)
+  themeBubbleInited = true
+}
+
+const saveStudio = (patch: Partial<StudioPrefs>) => {
+  const updated = { ...studio, ...patch }
+  if ('theme' in patch) save('theme', updated.theme)
+  if ('fontSize' in patch) save('fontSize', updated.fontSize)
+  save('studio:v2', updated)
+  applyStudio(updated)
+}
+
+for (const btn of document.querySelectorAll<HTMLButtonElement>('.theme-seg')) {
+  btn.onclick = () => saveStudio({ theme: btn.dataset.themeVal as Theme })
+}
+window.addEventListener('resize', () => {
+  moveBubble(themeBubbleEl, document.querySelector<HTMLButtonElement>('.theme-seg.active'), false)
+  syncTabBubble(false)
+})
+
+systemDark.addEventListener('change', () => applyStudio(studio))
+applyStudio(studio)
+setZenMode(load('zen', false))
+
+// ---- Multi-Select Command Palette (Ctrl + K · Esc to close) ----
+type Command = {
+  id: string
+  label: string
+  category: string
+  pinned?: boolean
+  isActive?: () => boolean
+  disabled?: () => boolean
+  run: () => void
+}
+const cmdDialog = $<HTMLDialogElement>('#command-palette')
+const cmdSearch = $<HTMLInputElement>('#cmd-search')
+const cmdList = $('#cmd-list')
+let cmdSelected = 0
+let filteredCmds: Command[] = []
+const sessionSelectedCmds = new Set<string>()
+
+const getCommands = (): Command[] => [
+  // Most Used & Important
+  { id: 'run', label: 'Run with Standard Input (Ctrl + Enter)', category: 'Execute', pinned: true, run: () => runCode() },
+  { id: 'run-all', label: 'Run All Sample Tests (Ctrl + Shift + Enter)', category: 'Execute', pinned: true, run: () => runTests() },
+  { id: 'zen', label: 'Toggle Zen Focus Mode (Ctrl + B)', category: 'Layout', pinned: true, isActive: () => workbenchEl.dataset.zen === 'true', run: () => setZenMode(workbenchEl.dataset.zen !== 'true') },
+  { id: 'share', label: 'Copy Share Link', category: 'Share', pinned: true, run: () => $('#share').click() },
+  { id: 'wrap', label: 'Toggle Word Wrap', category: 'Appearance', pinned: true, isActive: () => studio.wrap, run: () => saveStudio({ wrap: !studio.wrap }) },
+  { id: 'lines', label: 'Toggle Line Numbers', category: 'Appearance', pinned: true, isActive: () => studio.lines, run: () => saveStudio({ lines: !studio.lines }) },
+  // Appearance & Editor Surface
+  { id: 'ghost', label: 'Toggle Ghost Mode (Fade panels until hover)', category: 'Appearance', isActive: () => studio.ghost, run: () => saveStudio({ ghost: !studio.ghost }) },
+  { id: 'dim', label: 'Toggle Focus Spotlight (Dim inactive lines)', category: 'Appearance', isActive: () => studio.dim, run: () => saveStudio({ dim: !studio.dim }) },
+  { id: 'surf-frameless', label: 'Canvas: Borderless', category: 'Appearance', isActive: () => studio.surface === 'frameless', run: () => saveStudio({ surface: 'frameless' }) },
+  { id: 'surf-glass', label: 'Canvas: Framed Glass Box', category: 'Appearance', isActive: () => studio.surface === 'glass', run: () => saveStudio({ surface: 'glass' }) },
+  { id: 'swap-split', label: 'Swap Editor Left / Right', category: 'Layout', isActive: () => studio.layout === 'split-right', run: () => saveStudio({ layout: studio.layout === 'split-right' ? 'split-left' : 'split-right' }) },
+  // Streamlined Theme & Typography
+  { id: 'theme-auto', label: 'Theme: Same as System', category: 'Theme', isActive: () => studio.theme === 'auto', run: () => saveStudio({ theme: 'auto' }) },
+  { id: 'theme-dark', label: 'Theme: Obsidian Dark', category: 'Theme', isActive: () => studio.theme === 'dark', run: () => saveStudio({ theme: 'dark' }) },
+  { id: 'theme-light', label: 'Theme: Soft Stone Light', category: 'Theme', isActive: () => studio.theme === 'light', run: () => saveStudio({ theme: 'light' }) },
+  ...FONT_SIZES.map((sz) => ({ id: `size-${sz}`, label: `Code Font Size: ${sz} px`, category: 'Appearance', isActive: () => studio.fontSize === sz, run: () => saveStudio({ fontSize: sz }) })),
+  { id: 'toggle-serif', label: 'Toggle Editorial Serif Code Font', category: 'Appearance', isActive: () => studio.font === 'editorial', run: () => saveStudio({ font: studio.font === 'editorial' ? 'mono' : 'editorial' }) },
+  { id: 'toggle-leading', label: 'Toggle Relaxed Line Spacing', category: 'Appearance', isActive: () => studio.leading === '1.85', run: () => saveStudio({ leading: studio.leading === '1.85' ? '1.65' : '1.85' }) },
+  { id: 'toggle-radius', label: 'Toggle Sharp Corners (0px)', category: 'Appearance', isActive: () => studio.radius === '0px', run: () => saveStudio({ radius: studio.radius === '0px' ? '12px' : '0px' }) },
+  { id: 'reset-studio', label: 'Reset Appearance to Defaults', category: 'Appearance', run: () => saveStudio({ ...DEFAULT_STUDIO }) },
+  ...LANGS.map((l) => ({
+    id: `lang-${l}`,
+    label: `Switch language to ${NAMES[l]}`,
+    category: 'Language',
+    isActive: () => lang === l,
+    disabled: () => busy,
+    run: () => { if (!busy) setLang(l) },
+  })),
+]
+
+function executePaletteCommand(cmd: Command) {
+  if (cmd.disabled?.()) return
+  cmd.run()
+  if (!cmd.isActive) sessionSelectedCmds.add(cmd.id)
+  const scrollTop = cmdList.scrollTop
+  renderCommands(cmdSearch.value)
+  cmdList.scrollTop = scrollTop
+  cmdSearch.focus()
+}
+
+function makeSectionHeader(text: string, isRest = false): HTMLLIElement {
+  const li = document.createElement('li')
+  li.className = `cmd-section${isRest ? ' cmd-section--rest' : ''}`
+  li.setAttribute('role', 'presentation')
+  li.textContent = text
+  return li
+}
+
+function renderCommands(q: string) {
+  const query = q.trim().toLowerCase()
+  const matched = getCommands().filter((c) => !query || c.label.toLowerCase().includes(query) || c.category.toLowerCase().includes(query))
+  const pinnedCmds = matched.filter((c) => c.pinned)
+  const otherCmds = matched.filter((c) => !c.pinned)
+  filteredCmds = [...pinnedCmds, ...otherCmds]
+  cmdSelected = Math.min(cmdSelected, Math.max(0, filteredCmds.length - 1))
+
+  const nodes: HTMLLIElement[] = []
+  let idx = 0
+  const appendCmd = (cmd: Command) => {
+    const i = idx++
+    const li = document.createElement('li')
+    const btn = document.createElement('button')
+    const checked = cmd.isActive ? cmd.isActive() : sessionSelectedCmds.has(cmd.id)
+    const isDisabled = cmd.disabled?.() ?? false
+    btn.type = 'button'
+    btn.disabled = isDisabled
+    btn.className = `cmd-item${i === cmdSelected ? ' selected' : ''}${checked ? ' is-checked' : ''}`
+    btn.setAttribute('role', 'option')
+    btn.setAttribute('aria-selected', String(i === cmdSelected))
+
+    const left = document.createElement('span')
+    left.className = 'cmd-left'
+    const check = document.createElement('span')
+    check.className = 'cmd-check'
+    check.setAttribute('aria-hidden', 'true')
+    if (checked) {
+      check.innerHTML = '<svg width="13" height="13" viewBox="0 0 7 7" shape-rendering="crispEdges"><rect x="5" y="1" width="1" height="1" fill="currentColor"/><rect x="4" y="2" width="1" height="1" fill="currentColor"/><rect x="3" y="3" width="1" height="1" fill="currentColor"/><rect x="0" y="3" width="1" height="1" fill="currentColor"/><rect x="2" y="4" width="1" height="1" fill="currentColor"/><rect x="1" y="4" width="1" height="1" fill="currentColor"/></svg>'
+    }
+    const label = document.createElement('span')
+    label.textContent = cmd.label
+    left.append(check, label)
+
+    const cat = document.createElement('span')
+    cat.className = 'cmd-cat'
+    cat.textContent = cmd.category
+    btn.append(left, cat)
+    btn.onclick = () => {
+      cmdSelected = i
+      executePaletteCommand(cmd)
+    }
+    li.appendChild(btn)
+    nodes.push(li)
+  }
+
+  if (pinnedCmds.length) {
+    nodes.push(makeSectionHeader('Most Used'))
+    pinnedCmds.forEach(appendCmd)
+  }
+  if (otherCmds.length) {
+    nodes.push(makeSectionHeader('All Commands', pinnedCmds.length > 0))
+    otherCmds.forEach(appendCmd)
+  }
+
+  cmdList.replaceChildren(...nodes)
+  cmdList.querySelector('.cmd-item.selected')?.scrollIntoView({ block: 'nearest' })
+}
+
+function openPalette() {
+  cmdSearch.value = ''
+  cmdSelected = 0
+  sessionSelectedCmds.clear()
+  renderCommands('')
+  cmdDialog.showModal()
+  cmdSearch.focus()
+}
+
+$('#cmd-trigger').onclick = openPalette
+cmdSearch.oninput = () => { cmdSelected = 0; renderCommands(cmdSearch.value) }
+cmdSearch.onkeydown = (e) => {
+  if (e.key === 'ArrowDown') { e.preventDefault(); cmdSelected = (cmdSelected + 1) % Math.max(1, filteredCmds.length); renderCommands(cmdSearch.value) }
+  if (e.key === 'ArrowUp') { e.preventDefault(); cmdSelected = (cmdSelected - 1 + Math.max(1, filteredCmds.length)) % Math.max(1, filteredCmds.length); renderCommands(cmdSearch.value) }
+  if (e.key === 'Enter' && filteredCmds[cmdSelected]) {
+    e.preventDefault()
+    executePaletteCommand(filteredCmds[cmdSelected])
+  }
+}
+cmdDialog.onclick = (e) => {
+  if (e.target === cmdDialog) cmdDialog.close()
+}
+
+// ---- Actions & Shortcuts ----
+const syncClearBtn = () => { clearInputBtn.hidden = !stdin }
 const inputFile = $<HTMLInputElement>('#input-file')
 $('#open-input').onclick = () => inputFile.click()
 inputFile.onchange = async () => {
@@ -423,57 +907,185 @@ inputFile.onchange = async () => {
   if (!file) return
   stdin = await file.text()
   stdinEl.value = stdin
+  syncClearBtn()
   setStatus(save('stdin', stdin)
     ? `Loaded ${file.name} as input.`
     : `Loaded ${file.name} as input. It is too large to keep after a reload.`)
+}
+clearInputBtn.onclick = () => {
+  stdin = ''
+  stdinEl.value = ''
+  syncClearBtn()
+  save('stdin', stdin)
+  setStatus('Cleared input.')
+}
+$('#copy-output').onclick = async () => {
+  const out = $('#stdout').textContent ?? ''
+  if (!out) return
+  try {
+    await navigator.clipboard.writeText(out)
+    setStatus('Copied output.')
+  } catch {
+    setStatus('Select and copy from output box.')
+  }
 }
 $('#download-output').onclick = () => {
   const url = URL.createObjectURL(new Blob([$('#stdout').textContent ?? ''], { type: 'text/plain' }))
   Object.assign(document.createElement('a'), { href: url, download: 'output.txt' }).click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
+$('#copy-code').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(code[lang])
+    setStatus(`Copied ${FILE_NAMES[lang]}.`)
+  } catch {
+    setStatus('Copy blocked by browser permissions.')
+  }
+}
+$('#download-code').onclick = () => {
+  const url = URL.createObjectURL(new Blob([code[lang]], { type: 'text/plain' }))
+  Object.assign(document.createElement('a'), { href: url, download: FILE_NAMES[lang] }).click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  setStatus(`Downloaded ${FILE_NAMES[lang]}.`)
+}
+$('#reset-template').onclick = () => {
+  code[lang] = TEMPLATES[lang]
+  save('code:' + lang, code[lang])
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: code[lang] } })
+  setStatus(`Reset ${NAMES[lang]} starter template.`)
+}
 
-$('#run').onclick = () => runCode()
-$('#run-all').onclick = () => runTests()
+$('#run').onclick = (e) => { jumpButton(e.currentTarget as HTMLElement); runCode() }
+$('#mobile-run').onclick = runCode
+$('#run-all').onclick = (e) => { jumpButton(e.currentTarget as HTMLElement); runTests() }
+$('#mobile-run-tests').onclick = () => runTests()
+
 stdinEl.value = stdin
-stdinEl.oninput = () => { stdin = stdinEl.value; save('stdin', stdin) }
+syncClearBtn()
+stdinEl.oninput = () => {
+  stdin = stdinEl.value
+  syncClearBtn()
+  persist('stdin', stdin, 'input edits')
+}
+
 $('#add-test').onclick = () => {
   tests.push({ input: '', expected: '' })
-  save('tests', tests)
+  persist('tests', tests, 'new test')
   renderTests()
   listEl.lastElementChild?.querySelector('textarea')?.focus()
 }
+
 const langSelect = $<HTMLSelectElement>('#lang')
-langSelect.replaceChildren(...LANGS.map((l) => new Option(NAMES[l], l)))
+langSelect.replaceChildren(...LANGS.map((l) => new Option(LANG_TAGS[l], l)))
 langSelect.onchange = () => setLang(langSelect.value as Lang)
+
+window.addEventListener('pointerdown', () => {
+  document.documentElement.classList.remove('kb-nav')
+}, { capture: true })
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Tab') document.documentElement.classList.add('kb-nav')
+}, { capture: true })
+
 document.addEventListener('keydown', (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.defaultPrevented) { e.preventDefault(); if (e.shiftKey) runTests(); else runCode() }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault()
+    if (cmdDialog.open) cmdDialog.close()
+    else openPalette()
+    return
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b' && !e.shiftKey) {
+    e.preventDefault()
+    setZenMode(workbenchEl.dataset.zen !== 'true')
+    return
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.defaultPrevented) {
+    e.preventDefault()
+    if (e.shiftKey) { jumpButton($('#run-all')); runTests() }
+    else { jumpButton($('#run')); runCode() }
+  }
 })
-if (/Mac|iPhone|iPad/.test(navigator.platform)) for (const k of document.querySelectorAll('kbd')) k.textContent = k.textContent!.replace('Ctrl', '⌘')
+
+const platformHint = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ?? navigator.userAgent
+if (/Mac|iPhone|iPad/i.test(platformHint)) for (const k of document.querySelectorAll('kbd')) k.textContent = k.textContent!.replace('Ctrl', '⌘')
+
+const SHARE_ICON_LINK = '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'
+const SHARE_ICON_OK = '<polyline points="20 6 9 17 4 12"/>'
+let shareResetTimer = 0
 
 $<HTMLButtonElement>('#share').onclick = async (e) => {
-  const button = e.currentTarget as HTMLButtonElement
+  const btn = e.currentTarget as HTMLButtonElement
+  const icon = $('#share-icon')
+  jumpButton(btn)
   const hash = await encodeShare({ lang, code: code[lang], tests })
   history.replaceState(null, '', '#' + hash)
   try {
     await navigator.clipboard.writeText(location.href)
-    button.textContent = 'Link copied'
+    btn.classList.add('share-ok')
+    icon.innerHTML = SHARE_ICON_OK
+    setStatus('Share link copied.')
   } catch {
-    button.textContent = 'Link is in the address bar'
+    setStatus('Share link placed in address bar.')
   }
-  setTimeout(() => { button.textContent = 'Copy share link' }, 2000)
+  clearTimeout(shareResetTimer)
+  shareResetTimer = window.setTimeout(() => {
+    btn.classList.remove('share-ok')
+    icon.innerHTML = SHARE_ICON_LINK
+  }, 1500)
+}
+
+$('#wordmark-link').addEventListener('click', (e) => {
+  e.preventDefault()
+  ;(e.currentTarget as HTMLElement).blur()
+})
+
+$('#restore-workspace').onclick = () => {
+  if (busy || !previousWorkspace) return
+  code[previousWorkspace.targetLang] = previousWorkspace.targetPrevCode
+  save('code:' + previousWorkspace.targetLang, previousWorkspace.targetPrevCode)
+  code[previousWorkspace.prevLang] = previousWorkspace.prevCode
+  save('code:' + previousWorkspace.prevLang, previousWorkspace.prevCode)
+  tests = previousWorkspace.prevTests
+  save('tests', tests)
+  const restoredLang = previousWorkspace.prevLang
+  previousWorkspace = null
+  $('#share-banner').hidden = true
+  clearUrlHashIfShared()
+  setLang(restoredLang)
+  setStatus('Restored previous workspace.')
+}
+$('#dismiss-share-banner').onclick = () => {
+  previousWorkspace = null
+  $('#share-banner').hidden = true
 }
 
 // A share link overrides what this browser had saved.
 const shared = location.hash.length > 1 ? await decodeShare(location.hash.slice(1)) : null
+let startupStatus = ''
 if (shared && Object.hasOwn(NAMES, shared.lang)) {
-  code[shared.lang as Lang] = shared.code
-  save('code:' + shared.lang, shared.code)
+  const targetLang = shared.lang as Lang
+  const hadCustomCode = code[targetLang] !== TEMPLATES[targetLang] && code[targetLang] !== shared.code
+  const hadTests = tests.length > 0 && JSON.stringify(tests) !== JSON.stringify(shared.tests)
+  const switchedLang = lang !== targetLang && code[lang] !== TEMPLATES[lang]
+  if (hadCustomCode || hadTests || switchedLang) {
+    previousWorkspace = {
+      prevLang: lang,
+      prevCode: code[lang],
+      targetLang,
+      targetPrevCode: code[targetLang],
+      prevTests: tests.map((t) => ({ ...t })),
+    }
+    $('#share-banner').hidden = false
+  }
+  code[targetLang] = shared.code
+  save('code:' + targetLang, shared.code)
   tests = shared.tests
   save('tests', tests)
-  lang = shared.lang as Lang
+  lang = targetLang
+} else if (location.hash.length > 1) {
+  startupStatus = 'Invalid share link ignored; kept saved workspace.'
 }
-setLang(lang)
+setLang(lang, false)
+if (startupStatus) setStatus(startupStatus)
 
 // Page views only; no code or test data leaves the tab. Enable Web Analytics on the Vercel project to collect it.
 inject()

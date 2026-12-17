@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>loopback: an online compiler that runs in your browser</title>
     <meta name="description" content="Compile and run C, C++, Java, Python, JavaScript, TypeScript, Go, Ruby and PHP in your browser, on your own CPU. Run with your own input, or check a Codeforces solution against the sample tests." />
-    <meta name="theme-color" content="#0e2233" />
+    <meta name="theme-color" content="#09090a" />
     <link rel="icon" href="icon.svg" type="image/svg+xml" />
     <link rel="manifest" href="manifest.webmanifest" />
     <link rel="canonical" href="https://loopback-seven.vercel.app/" />
@@ -21,69 +21,229 @@
     <meta property="og:image:height" content="1260" />
     <meta property="og:image:alt" content="The loopback editor with a C++ solution and two test cases marked Accepted." />
     <meta name="twitter:card" content="summary_large_image" />
+
+    <script>
+      (function () {
+        try {
+          var root = document.documentElement;
+          var raw = localStorage.getItem('loopback:theme');
+          var pref = raw ? JSON.parse(raw) : 'auto';
+          if (pref === 'dark' || pref === 'light') {
+            root.dataset.theme = pref;
+          }
+          var dark = pref === 'dark' || (pref !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          root.style.colorScheme = dark ? 'dark' : 'light';
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', dark ? '#09090a' : '#d9d6ce');
+        } catch (e) {}
+      })();
+    </script>
+    <style>
+      html, body {
+        margin: 0;
+        height: 100dvh;
+        overflow: hidden;
+        background-color: #09090a;
+        color: #f4f3ef;
+      }
+      html[data-theme="light"], html[data-theme="light"] body {
+        background-color: #d9d6ce;
+        color: #1a1b1d;
+      }
+      @media (prefers-color-scheme: light) {
+        html:not([data-theme="dark"]), html:not([data-theme="dark"]) body {
+          background-color: #d9d6ce;
+          color: #1a1b1d;
+        }
+      }
+    </style>
   </head>
   <body>
-    <header class="bar">
-      <h1>loopback</h1>
-      <p class="tag">Compile and run code in your browser, on your own CPU.</p>
-      <label class="lang">
-        Language
-        <select id="lang"></select>
-      </label>
-      <button type="button" id="display-button" popovertarget="display" aria-label="Display settings" title="Display settings">Aa</button>
-      <button type="button" id="share">Copy share link</button>
-      <div id="display" popover>
-        <label>Theme
-          <select id="theme">
-            <option value="auto">Same as system</option>
-            <option value="dark">Dark</option>
-            <option value="light">Light</option>
-          </select>
+    <div class="ambient-aura" aria-hidden="true"></div>
+
+    <!-- Top Glass Header -->
+    <header class="instrument-bar glass-bar" role="banner">
+      <div class="bar-left">
+        <a class="wordmark" id="wordmark-link" href="./" aria-label="loopback home"><h1>loopback</h1></a>
+      </div>
+
+      <div class="bar-center">
+        <label class="lang-control glass-pill" for="lang">
+          <span class="control-prefix">LANG</span>
+          <select id="lang" aria-label="Language"></select>
         </label>
-        <label>Code font size
-          <select id="font-size"></select>
-        </label>
+
+        <button type="button" id="run" class="primary run-cta" aria-label="Run" title="Compile and run (Ctrl + Enter)">
+          <span class="run-glyph" aria-hidden="true"></span>
+          <span>Run</span>
+          <kbd>Ctrl + Enter</kbd>
+        </button>
+
+        <button type="button" id="zen-toggle" class="glass-pill small" aria-pressed="false" title="Toggle Zen focus mode (Ctrl + B)">
+          <span>Zen</span>
+        </button>
+      </div>
+
+      <div class="bar-right">
+        <div class="theme-segmented" role="group" aria-label="Color theme">
+          <span class="seg-bubble" id="theme-bubble" aria-hidden="true"></span>
+          <button type="button" class="theme-seg active" data-theme-val="auto" aria-pressed="true">System</button>
+          <button type="button" class="theme-seg" data-theme-val="dark" aria-pressed="false">Dark</button>
+          <button type="button" class="theme-seg" data-theme-val="light" aria-pressed="false">Light</button>
+        </div>
       </div>
     </header>
 
-    <main class="work">
-      <section class="editor" aria-label="Code editor"><div id="editor"></div></section>
-
-      <div class="side">
-        <section id="runner" aria-labelledby="input-title">
-          <div class="side-head">
-            <h2 id="input-title">Input</h2>
-            <button type="button" id="open-input" class="small">From file</button>
-            <input type="file" id="input-file" hidden />
-            <kbd>Ctrl + Enter</kbd>
-            <button type="button" id="run" class="primary">Run</button>
-          </div>
-          <textarea id="stdin" spellcheck="false" aria-labelledby="input-title" placeholder="What your program reads from standard input"></textarea>
-          <pre id="compile-error" hidden></pre>
-          <div class="side-head output-head">
-            <h2>Output</h2>
-            <span class="verdict" id="run-verdict"></span>
-            <span class="time" id="run-time"></span>
-            <button type="button" id="download-output" class="small" hidden>Download</button>
-          </div>
-          <pre id="stdout" data-empty="Run your code to see what it prints."></pre>
-          <pre id="stderr"></pre>
-        </section>
-
-        <section class="tests" aria-labelledby="tests-title">
-          <div class="side-head">
-            <h2 id="tests-title">Sample tests</h2>
-            <kbd>Ctrl + Shift + Enter</kbd>
-            <button type="button" id="run-all">Run all tests</button>
-          </div>
-          <p id="no-tests">Solving a contest problem? Add its sample input and expected output, and see Accepted or Wrong answer for each one.</p>
-          <ol id="test-list"></ol>
-          <button type="button" id="add-test">Add test</button>
-        </section>
+    <!-- Share Restore Banner -->
+    <aside id="share-banner" class="share-banner glass-surface" hidden>
+      <span>Shared code loaded into workspace.</span>
+      <div class="share-banner-actions">
+        <button type="button" id="restore-workspace" class="ghost-btn small">Restore previous</button>
+        <button type="button" id="dismiss-share-banner" class="ghost-btn small" aria-label="Dismiss banner">Dismiss</button>
       </div>
-    </main>
+    </aside>
 
-    <footer id="status" role="status" aria-live="polite"></footer>
+    <!-- Mobile Section Switcher (< 768px) -->
+    <nav class="mobile-seg-bar" aria-label="Mobile views">
+      <button type="button" class="mobile-seg-btn active" data-mobile-view="editor">Code</button>
+      <button type="button" class="mobile-seg-btn" data-mobile-view="io">I/O</button>
+      <button type="button" class="mobile-seg-btn" data-mobile-view="tests">Tests <span id="mobile-test-count" class="tab-pill tabular">0</span></button>
+    </nav>
+
+    <!-- Floating Left Rail + Main Split Workbench -->
+    <div class="workspace-shell">
+      <aside class="side-rail glass-surface" aria-label="Workspace actions">
+        <button type="button" id="cmd-trigger" class="rail-btn" aria-label="Command palette and display settings" title="Command Palette &amp; Font Size (Ctrl + K)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z" />
+          </svg>
+        </button>
+
+        <button type="button" id="share" class="rail-btn" aria-label="Copy share link" title="Copy share link">
+          <svg id="share-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+          </svg>
+        </button>
+
+        <button type="button" id="download-code" class="rail-btn rail-bottom" aria-label="Download source file" title="Download Source File">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+        </button>
+      </aside>
+
+      <!-- Main Split Workbench -->
+      <main class="workbench" data-right-tab="all" data-mobile-view="editor" data-zen="false" data-layout="split-left">
+        <!-- Left Pane: Frosted Glass Code Canvas -->
+        <section class="editor-well glass-card" aria-label="Code editor">
+          <div class="well-header">
+            <span class="file-tag" id="file-name">solution.cpp</span>
+            <div class="well-actions">
+              <button type="button" id="copy-code" class="ghost-btn">Copy</button>
+              <button type="button" id="reset-template" class="ghost-btn">Reset</button>
+            </div>
+          </div>
+          <div class="textbox-shell" id="textbox-shell">
+            <div id="editor" class="editor-mount"></div>
+            <div class="editor-hover-hint"><kbd>Ctrl + K</kbd> commands</div>
+          </div>
+        </section>
+
+        <!-- Center 5-Pixel Stepped Resizer -->
+        <div class="splitter" id="pane-resizer" role="separator" aria-orientation="vertical" aria-label="Resize editor and workbench panes" aria-valuemin="35" aria-valuemax="75" aria-valuenow="58" tabindex="0"></div>
+
+        <!-- Right Pane: Tabbed Glass Workbench -->
+        <aside class="right-workbench glass-card" aria-label="I/O and sample tests workbench">
+          <div class="workbench-tabs" role="tablist" aria-label="Workbench panels">
+            <span class="seg-bubble" id="tab-bubble" aria-hidden="true"></span>
+            <button type="button" role="tab" class="wb-tab active" data-right-tab="all" aria-selected="true">Split</button>
+            <button type="button" role="tab" class="wb-tab" data-right-tab="io" aria-selected="false">I/O</button>
+            <button type="button" role="tab" class="wb-tab" data-right-tab="tests" aria-selected="false">
+              <span>Sample tests</span>
+              <span id="tests-tab-pill" class="tab-pill tabular">0</span>
+            </button>
+          </div>
+
+          <div id="progress-strip" class="progress-rail" hidden aria-live="polite">
+            <div id="progress-fill" class="progress-rail-fill"></div>
+          </div>
+
+          <pre id="compile-error" class="compile-error-box" hidden></pre>
+
+          <div class="workbench-scroll">
+            <!-- I/O Section -->
+            <section id="runner" class="io-section" aria-labelledby="input-title" data-verdict="">
+              <div class="io-half">
+                <div class="section-header">
+                  <h2 id="input-title" class="editorial-label">Input</h2>
+                  <div class="header-tools">
+                    <button type="button" id="open-input" class="ghost-btn">From file</button>
+                    <button type="button" id="clear-input" class="ghost-btn" hidden>Clear</button>
+                    <input type="file" id="input-file" hidden />
+                  </div>
+                </div>
+                <textarea id="stdin" spellcheck="false" aria-labelledby="input-title" placeholder="What your program reads from standard input"></textarea>
+              </div>
+
+              <div class="io-half output-half">
+                <div class="section-header">
+                  <div class="run-meta">
+                    <h2 class="editorial-label">Output</h2>
+                    <span class="verdict-chip" id="run-verdict"></span>
+                    <span class="metric-readout tabular" id="run-time"></span>
+                  </div>
+                  <div class="header-tools">
+                    <button type="button" id="copy-output" class="ghost-btn" hidden>Copy</button>
+                    <button type="button" id="download-output" class="ghost-btn" hidden>Download</button>
+                  </div>
+                </div>
+                <pre id="stdout" data-empty="Run your code to see what it prints." hidden></pre>
+                <p id="output-empty" class="empty-note">Press <kbd>Ctrl + Enter</kbd> or click <em>Run</em> to evaluate on local CPU.</p>
+                <pre id="stderr" hidden></pre>
+              </div>
+            </section>
+
+            <!-- Sample Tests Section -->
+            <section class="tests-section" aria-labelledby="tests-title">
+              <div class="section-header">
+                <h2 id="tests-title" class="editorial-label">Sample Tests</h2>
+                <div class="header-tools">
+                  <button type="button" id="run-all" class="glass-pill small" aria-label="Run all tests" title="Run all sample tests (Ctrl + Shift + Enter)">
+                    <span>Run all tests</span>
+                    <kbd>Ctrl + Shift + Enter</kbd>
+                  </button>
+                  <button type="button" id="add-test" class="glass-pill small">+ Add test</button>
+                </div>
+              </div>
+
+              <p id="no-tests" class="empty-note">Solving a contest problem? Add its sample input and expected output, and see Accepted or Wrong answer for each one.</p>
+              <ol id="test-list"></ol>
+            </section>
+          </div>
+
+          <footer id="status" class="quiet-status" role="status" aria-live="polite"></footer>
+        </aside>
+      </main>
+    </div>
+
+    <!-- Mobile Sticky Bottom Run Bar (< 768px) -->
+    <div class="mobile-run-bar">
+      <button type="button" id="mobile-run" class="primary mobile-run-btn">Run</button>
+      <button type="button" id="mobile-run-tests" class="mobile-run-btn">Run tests</button>
+    </div>
+
+    <!-- Multi-Select Command Palette (Ctrl + K · Esc to close) -->
+    <dialog id="command-palette" class="glass-dialog" aria-label="Command palette">
+      <div class="cmd-head">
+        <input type="text" id="cmd-search" placeholder="Filter commands, studio styles, font size… (Esc to close)" aria-label="Filter commands" autocomplete="off" />
+        <kbd>Esc</kbd>
+      </div>
+      <ul id="cmd-list" class="cmd-list" role="listbox"></ul>
+    </dialog>
+
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
