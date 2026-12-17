@@ -14,13 +14,13 @@ import { javascript } from '@codemirror/lang-javascript'
 import { php } from '@codemirror/lang-php'
 import { StreamLanguage, type LanguageSupport } from '@codemirror/language'
 import { ruby } from '@codemirror/legacy-modes/mode/ruby'
-import { prepare, type Lang, type Prepared, type RunResult } from './run.ts'
+import { canStop, prepare, stop, type Lang, type Prepared, type RunResult } from './run.ts'
 import { onCompilerDownload } from './runners/cpp.ts'
 import { decodeShare, encodeShare, normalize, sameOutput, type Verdict } from './judge.ts'
 import { inject } from '@vercel/analytics'
 
 type Test = { input: string; expected: string }
-type Outcome = { verdict: Verdict | 'ran' | 'running'; result?: RunResult }
+type Outcome = { verdict: Verdict | 'ran' | 'running' | 'stopped'; result?: RunResult }
 
 const NAMES: Record<Lang, string> = {
   cpp: 'C++', c: 'C', java: 'Java', python: 'Python', js: 'JavaScript', ts: 'TypeScript', go: 'Go', ruby: 'Ruby', php: 'PHP',
@@ -99,7 +99,7 @@ echo $a + $b, "\\n";
 `,
 }
 const VERDICT_TEXT: Record<Outcome['verdict'], string> = {
-  AC: 'Accepted', WA: 'Wrong answer', TLE: 'Time limit exceeded', RE: 'Runtime error', CE: 'Compile error', ran: 'Finished', running: 'Running',
+  AC: 'Accepted', WA: 'Wrong answer', TLE: 'Time limit exceeded', RE: 'Runtime error', CE: 'Compile error', ran: 'Finished', running: 'Running', stopped: 'Stopped',
 }
 
 // ---- state (persisted per browser) ----
@@ -119,6 +119,9 @@ let tests: Test[] = load('tests', [])
 let outcomes: (Outcome | undefined)[] = []
 let cache: { key: string; prepared: Prepared } | undefined
 let busy = false
+let activeRunLang: Lang | undefined
+let runSeq = 0
+let stopRequested = false
 const started = new Set<Lang>()
 
 // Registered early, and awaited before the first run so the toolchains are cached for offline use.
@@ -268,7 +271,7 @@ function renderTests() {
   setBusy(busy)
 }
 
-const timeText = (o: Outcome) => o.result && o.verdict !== 'TLE' ? `${Math.max(1, Math.round(o.result.ms))} ms` : ''
+const timeText = (o: Outcome) => o.result && o.verdict !== 'TLE' && o.verdict !== 'stopped' ? `${Math.max(1, Math.round(o.result.ms))} ms` : ''
 
 function showRun(o?: Outcome) {
   runnerEl.dataset.verdict = o?.verdict ?? ''
@@ -297,30 +300,47 @@ function showOutcome(i: number, o: Outcome) {
 }
 
 function verdictOf(r: RunResult, expected: string): Outcome['verdict'] {
+  if (r.status === 'stopped') return 'stopped'
   if (r.status === 'timeout') return 'TLE'
   if (r.status === 'runtime_error') return 'RE'
   if (!expected.trim()) return 'ran'
   return sameOutput(expected, r.stdout) ? 'AC' : 'WA'
 }
 
-function setBusy(on: boolean) {
+function setBusy(on: boolean, runningLang?: Lang) {
   busy = on
-  for (const b of document.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('#run, #run-all, #add-test, .run-one, .remove, #lang')) b.disabled = on
+  activeRunLang = on ? runningLang : undefined
+  const runBtn = $<HTMLButtonElement>('#run')
+  runBtn.textContent = on ? 'Stop' : 'Run'
+  runBtn.classList.toggle('primary', !on)
+  runBtn.classList.toggle('stop', on)
+  runBtn.disabled = on ? !runningLang || !canStop(runningLang) : false
+  for (const b of document.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('#run-all, #add-test, .run-one, .remove, #lang')) b.disabled = on
+}
+
+function stopActiveRun() {
+  if (!busy || !activeRunLang || !canStop(activeRunLang)) return
+  stopRequested = true
+  runSeq++
+  stop(activeRunLang)
+  setStatus('Stopping...')
 }
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`
 
 // Compiles once per language and source, and reuses the result for every run after that.
-async function compile(runLang: Lang, source: string): Promise<Prepared> {
+async function compile(runLang: Lang, source: string, seq: number): Promise<Prepared> {
   const key = runLang + '\0' + source
   if (cache?.key === key) return cache.prepared
   // On a first visit the service worker may not control the page yet; toolchains fetched before it does
   // never reach the cache, and offline would then be broken until the next visit.
   await serviceWorkerReady
+  if (seq !== runSeq || stopRequested) return { stopped: true }
   setStatus(started.has(runLang) || runLang === 'js' ? `Compiling ${NAMES[runLang]}...`
     : `Starting ${NAMES[runLang]} for the first time. This downloads its toolchain once.`)
   const t0 = performance.now()
   const prepared = await prepare(runLang, source)
+  if (seq !== runSeq || stopRequested || 'stopped' in prepared) return { stopped: true }
   started.add(runLang)
   cache = { key, prepared }
   if ('compileError' in prepared) {
@@ -337,17 +357,27 @@ const crashed = (runLang: Lang, e: unknown) =>
 // Run once with the Input box: the main action.
 async function runCode() {
   if (busy) return
-  setBusy(true)
+  stopRequested = false
+  const seq = ++runSeq
+  const runLang = lang
+  setBusy(true, runLang)
   compileErrorEl.hidden = true
   showRun({ verdict: 'running' })
-  const runLang = lang
   try {
-    const prepared = await compile(runLang, code[runLang])
+    const prepared = await compile(runLang, code[runLang], seq)
+    if ('stopped' in prepared || seq !== runSeq || stopRequested) {
+      setStatus('Stopped.')
+      return showRun({ verdict: 'stopped' })
+    }
     if ('compileError' in prepared) {
       compileErrorEl.hidden = false
       return showRun({ verdict: 'CE' })
     }
     const r = await prepared.run(stdin, TIME_LIMIT[runLang])
+    if (r.status === 'stopped' || seq !== runSeq || stopRequested) {
+      setStatus('Stopped.')
+      return showRun({ verdict: 'stopped' })
+    }
     showRun({ verdict: verdictOf(r, ''), result: r })
   } catch (e) {
     showRun()
@@ -359,12 +389,19 @@ async function runCode() {
 
 async function runTests(indices = tests.map((_, i) => i)) {
   if (busy || !indices.length) return
-  setBusy(true)
+  stopRequested = false
+  const seq = ++runSeq
+  const runLang = lang
+  setBusy(true, runLang)
   compileErrorEl.hidden = true
   for (const i of indices) showOutcome(i, { verdict: 'running' })
-  const runLang = lang
   try {
-    const prepared = await compile(runLang, code[runLang])
+    const prepared = await compile(runLang, code[runLang], seq)
+    if ('stopped' in prepared || seq !== runSeq || stopRequested) {
+      for (const i of indices) showOutcome(i, { verdict: 'stopped' })
+      setStatus('Stopped.')
+      return
+    }
     if ('compileError' in prepared) {
       compileErrorEl.hidden = false
       for (const i of indices) showOutcome(i, { verdict: 'CE' })
@@ -372,6 +409,13 @@ async function runTests(indices = tests.map((_, i) => i)) {
     }
     for (const i of indices) {
       const r = await prepared.run(tests[i].input, TIME_LIMIT[runLang])
+      if (r.status === 'stopped' || seq !== runSeq || stopRequested) {
+        showOutcome(i, { verdict: 'stopped' })
+        for (const j of indices) if (outcomes[j]?.verdict === 'running') outcomes[j] = undefined
+        renderTests()
+        setStatus('Stopped.')
+        return
+      }
       showOutcome(i, { verdict: verdictOf(r, tests[i].expected), result: r })
     }
     const judged = indices.filter((i) => tests[i].expected.trim())
@@ -433,7 +477,7 @@ $('#download-output').onclick = () => {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-$('#run').onclick = () => runCode()
+$('#run').onclick = () => { if (busy) stopActiveRun(); else runCode() }
 $('#run-all').onclick = () => runTests()
 stdinEl.value = stdin
 stdinEl.oninput = () => { stdin = stdinEl.value; save('stdin', stdin) }

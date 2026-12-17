@@ -1,16 +1,17 @@
-import { prepareC, prepareCpp } from './runners/cpp.ts'
-import { preparePython } from './runners/python.ts'
+import { prepareC, prepareCpp, stopCpp } from './runners/cpp.ts'
+import { preparePython, stopPython } from './runners/python.ts'
 import { prepareJava } from './runners/java.ts'
-import { prepareJs } from './runners/js.ts'
-import { prepareWasi } from './runners/wasi.ts'
+import { prepareJs, stopJs } from './runners/js.ts'
+import { prepareWasi, stopWasi } from './runners/wasi.ts'
 
 export type Lang = 'c' | 'cpp' | 'java' | 'python' | 'js' | 'ts' | 'go' | 'ruby' | 'php'
-export type RunStatus = 'ok' | 'runtime_error' | 'timeout'
+export type RunStatus = 'ok' | 'runtime_error' | 'timeout' | 'stopped'
 export type RunResult = { status: RunStatus; stdout: string; stderr: string; ms: number }
 
 // Compile once, then run against every test case's stdin.
 export type Prepared =
   | { compileError: string }
+  | { stopped: true }
   | { run(stdin: string, timeoutMs: number): Promise<RunResult> }
 
 export const OUTPUT_LIMIT = 1 << 20
@@ -31,3 +32,12 @@ const runners: Record<Lang, (code: string) => Promise<Prepared>> = {
 }
 
 export const prepare = (lang: Lang, code: string) => runners[lang](code)
+
+export const canStop = (lang: Lang) => lang !== 'java'
+
+export function stop(lang: Lang) {
+  if (lang === 'c' || lang === 'cpp') stopCpp()
+  else if (lang === 'js' || lang === 'ts') stopJs()
+  else if (lang === 'python') stopPython()
+  else if (lang === 'go' || lang === 'ruby' || lang === 'php') stopWasi(lang)
+}

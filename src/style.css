@@ -67,6 +67,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 
 .primary { background: var(--mark); border-color: var(--mark); color: var(--on-mark); font-weight: 600; }
 .primary:hover:not(:disabled) { border-color: var(--paper); }
+.stop { background: var(--re); border-color: var(--re); color: var(--on-mark); font-weight: 600; }
+.stop:hover:not(:disabled) { border-color: var(--paper); }
 
 /* Header */
 .bar {
@@ -142,7 +144,7 @@ kbd { font: 12px var(--font-code); color: var(--muted); }
 #stderr:empty { display: none; }
 #runner[data-verdict="RE"] .verdict, #runner[data-verdict="CE"] .verdict { color: var(--re); }
 #runner[data-verdict="TLE"] .verdict { color: var(--tle); }
-#runner[data-verdict="running"] .verdict { color: var(--muted); }
+#runner[data-verdict="running"] .verdict, #runner[data-verdict="stopped"] .verdict { color: var(--muted); }
 
 /* Sample tests: second, for contest problems */
 .tests { margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--line); }
