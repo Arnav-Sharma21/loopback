@@ -260,3 +260,39 @@ test('light theme and code font size, kept after a reload', async ({ page }) => 
   await page.emulateMedia({ colorScheme: 'light' })
   expect(await bg()).toBe('rgb(245, 248, 251)')
 })
+
+test('compile errors show inline editor markers and jump to error line, then clear when fixed', async ({ page }) => {
+  // Warning on line 2 precedes error on line 3: Jump must target the first error (line 3), not the warning.
+  await open(page, 'cpp', 'int main() {\n    int unused = 0;\n    return x;\n}\n', [])
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect(page.locator('#run-verdict')).toHaveText('Compile error')
+  await expect(page.locator('.cm-lintRange-error')).toBeVisible()
+  await expect(page.locator('#jump-error')).toHaveText('Jump to line 3')
+  await page.locator('#jump-error').click()
+  await expect(page.locator('.cm-content')).toBeFocused()
+  await expect(page.locator('.cm-line').nth(2)).toHaveClass(/cm-activeLine/)
+
+  // Inserting blank lines above the error shifts both the marker and the jump target.
+  await page.locator('.cm-line').first().click()
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('#jump-error')).toHaveText('Jump to line 5')
+  await page.locator('#jump-error').click()
+  await expect(page.locator('.cm-line').nth(4)).toHaveClass(/cm-activeLine/)
+  await expect(page.locator('.cm-line').nth(4)).toContainText('return x;')
+
+  // PHP parse errors land on stdout; verify inline marker + jump target still appear.
+  await open(page, 'php', '<?php\necho ;\n', [])
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect(page.locator('#run-verdict')).toHaveText('Runtime error')
+  await expect(page.locator('.cm-lintRange-error')).toBeVisible()
+  await expect(page.locator('#jump-error')).toHaveText('Jump to line 2')
+
+  await open(page, 'cpp', PROGRAMS.cpp.good, [])
+  await page.locator('#stdin').fill('2 3\n')
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect(page.locator('#stdout')).toHaveText('5\n')
+  await expect(page.locator('.cm-lintRange-error')).toHaveCount(0)
+  await expect(page.locator('#jump-error')).toBeHidden()
+})

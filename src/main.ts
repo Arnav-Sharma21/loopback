@@ -5,6 +5,7 @@ import { Compartment, Prec } from '@codemirror/state'
 import { HighlightStyle, indentUnit, syntaxHighlighting } from '@codemirror/language'
 import { tags as t } from '@lezer/highlight'
 import { completeAnyWord } from '@codemirror/autocomplete'
+import { lintGutter, setDiagnostics } from '@codemirror/lint'
 import { EditorState } from '@codemirror/state'
 import { cpp } from '@codemirror/lang-cpp'
 import { java } from '@codemirror/lang-java'
@@ -17,6 +18,7 @@ import { ruby } from '@codemirror/legacy-modes/mode/ruby'
 import { prepare, type Lang, type Prepared, type RunResult } from './run.ts'
 import { onCompilerDownload } from './runners/cpp.ts'
 import { decodeShare, encodeShare, normalize, sameOutput, type Verdict } from './judge.ts'
+import { parseCompileErrors, toCodeMirrorDiagnostics, type ParsedDiagnostic } from './diagnostics.ts'
 import { inject } from '@vercel/analytics'
 
 type Test = { input: string; expected: string }
@@ -135,6 +137,8 @@ const serviceWorkerReady: Promise<unknown> =
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T
 const statusEl = $('#status')
 const compileErrorEl = $('#compile-error')
+const jumpErrorBtn = $<HTMLButtonElement>('#jump-error')
+let errorTargetPos: number | null = null
 const listEl = $('#test-list')
 const runnerEl = $('#runner')
 const stdinEl = $<HTMLTextAreaElement>('#stdin')
@@ -187,6 +191,7 @@ const view = new EditorView({
   extensions: [
     Prec.highest(keymap.of([{ key: 'Mod-Enter', run: () => { runCode(); return true }, shift: () => { runTests(); return true } }])),
     basicSetup,
+    lintGutter(),
     indentUnit.of('    '),
     language.of(languageFor(lang)),
     theme,
@@ -197,6 +202,10 @@ const view = new EditorView({
       if (!u.docChanged) return
       code[lang] = u.state.doc.toString()
       save('code:' + lang, code[lang])
+      if (errorTargetPos !== null) {
+        errorTargetPos = u.changes.mapPos(errorTargetPos, 1)
+        jumpErrorBtn.textContent = `Jump to line ${u.state.doc.lineAt(errorTargetPos).number}`
+      }
     }),
   ],
 })
@@ -207,7 +216,7 @@ function setLang(next: Lang) {
   view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: code[lang] }, effects: language.reconfigure(languageFor(lang)) })
   langSelect.value = lang
   outcomes = []
-  compileErrorEl.hidden = true
+  clearCompileDiagnostics()
   showRun()
   renderTests()
   setStatus('')
@@ -310,10 +319,50 @@ function setBusy(on: boolean) {
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`
 
+function clearCompileDiagnostics() {
+  compileErrorEl.hidden = true
+  jumpErrorBtn.hidden = true
+  errorTargetPos = null
+  view.dispatch(setDiagnostics(view.state, []))
+}
+
+function applyDiagnostics(parsed: ParsedDiagnostic[]) {
+  const diagnostics = toCodeMirrorDiagnostics(view.state.doc, parsed)
+  view.dispatch(setDiagnostics(view.state, diagnostics))
+  if (diagnostics.length) {
+    const errIdx = parsed.findIndex((d) => d.severity === 'error')
+    const target = diagnostics[errIdx >= 0 ? errIdx : 0]
+    errorTargetPos = target.from
+    jumpErrorBtn.textContent = `Jump to line ${view.state.doc.lineAt(errorTargetPos).number}`
+    jumpErrorBtn.hidden = false
+  } else {
+    errorTargetPos = null
+    jumpErrorBtn.hidden = true
+  }
+}
+
+function applyRunDiagnostics(runLang: Lang, r: RunResult) {
+  const fromErr = parseCompileErrors(runLang, r.stderr)
+  applyDiagnostics(fromErr.length ? fromErr : parseCompileErrors(runLang, r.stdout))
+}
+
+jumpErrorBtn.onclick = () => {
+  if (errorTargetPos === null) return
+  const pos = Math.max(0, Math.min(view.state.doc.length, errorTargetPos))
+  view.dispatch({
+    selection: { anchor: pos },
+    effects: EditorView.scrollIntoView(pos, { y: 'center' }),
+  })
+  view.focus()
+}
+
 // Compiles once per language and source, and reuses the result for every run after that.
 async function compile(runLang: Lang, source: string): Promise<Prepared> {
   const key = runLang + '\0' + source
-  if (cache?.key === key) return cache.prepared
+  if (cache?.key === key) {
+    if ('compileError' in cache.prepared) applyDiagnostics(parseCompileErrors(runLang, cache.prepared.compileError))
+    return cache.prepared
+  }
   // On a first visit the service worker may not control the page yet; toolchains fetched before it does
   // never reach the cache, and offline would then be broken until the next visit.
   await serviceWorkerReady
@@ -326,6 +375,7 @@ async function compile(runLang: Lang, source: string): Promise<Prepared> {
   if ('compileError' in prepared) {
     compileErrorEl.textContent = prepared.compileError
     compileErrorEl.hidden = false
+    applyDiagnostics(parseCompileErrors(runLang, prepared.compileError))
     setStatus('Compile error. Fix the code and run again.')
   } else setStatus(`Compiled in ${seconds(performance.now() - t0)} on this device.`)
   return prepared
@@ -338,7 +388,7 @@ const crashed = (runLang: Lang, e: unknown) =>
 async function runCode() {
   if (busy) return
   setBusy(true)
-  compileErrorEl.hidden = true
+  clearCompileDiagnostics()
   showRun({ verdict: 'running' })
   const runLang = lang
   try {
@@ -348,6 +398,7 @@ async function runCode() {
       return showRun({ verdict: 'CE' })
     }
     const r = await prepared.run(stdin, TIME_LIMIT[runLang])
+    if (r.status === 'runtime_error') applyRunDiagnostics(runLang, r)
     showRun({ verdict: verdictOf(r, ''), result: r })
   } catch (e) {
     showRun()
@@ -360,7 +411,7 @@ async function runCode() {
 async function runTests(indices = tests.map((_, i) => i)) {
   if (busy || !indices.length) return
   setBusy(true)
-  compileErrorEl.hidden = true
+  clearCompileDiagnostics()
   for (const i of indices) showOutcome(i, { verdict: 'running' })
   const runLang = lang
   try {
@@ -372,6 +423,7 @@ async function runTests(indices = tests.map((_, i) => i)) {
     }
     for (const i of indices) {
       const r = await prepared.run(tests[i].input, TIME_LIMIT[runLang])
+      if (r.status === 'runtime_error') applyRunDiagnostics(runLang, r)
       showOutcome(i, { verdict: verdictOf(r, tests[i].expected), result: r })
     }
     const judged = indices.filter((i) => tests[i].expected.trim())
