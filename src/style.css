@@ -146,6 +146,9 @@ kbd { font: 12px var(--font-code); color: var(--muted); }
 
 /* Sample tests: second, for contest problems */
 .tests { margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--line); }
+.bulk-panel { display: grid; gap: 8px; margin-bottom: 14px; }
+.bulk-panel textarea { min-height: 110px; width: 100%; }
+.bulk-actions { display: flex; justify-content: flex-end; gap: 8px; }
 #no-tests { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
 
 #compile-error {

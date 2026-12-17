@@ -260,3 +260,24 @@ test('light theme and code font size, kept after a reload', async ({ page }) => 
   await page.emulateMedia({ colorScheme: 'light' })
   expect(await bg()).toBe('rgb(245, 248, 251)')
 })
+
+test('+ Test saves the executed input even if stdin is edited afterwards, and Paste samples imports tests', async ({ page }) => {
+  await open(page, 'js', PROGRAMS.js.good, [])
+  await page.locator('#stdin').fill('10 15\n')
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect(page.locator('#stdout')).toHaveText('25\n')
+
+  await page.locator('#stdin').fill('99 99\n')
+  await page.locator('#save-to-tests').click()
+  await expect(page.locator('#test-list > li')).toHaveCount(1)
+  await expect(page.locator('#test-list > li').first().locator('.input')).toHaveValue('10 15\n')
+  await expect(page.locator('#test-list > li').first().locator('.expected')).toHaveValue('25\n')
+
+  await page.locator('#toggle-bulk').click()
+  await page.locator('#bulk-input').fill('Input\n1 2\nOutput\n3\n')
+  await page.locator('#apply-bulk').click()
+  await expect(page.locator('#test-list > li')).toHaveCount(2)
+  await page.getByRole('button', { name: 'Run all tests' }).click()
+  await expect(verdict(page, 0)).toHaveText('Accepted')
+  await expect(verdict(page, 1)).toHaveText('Accepted')
+})
