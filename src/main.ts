@@ -16,6 +16,7 @@ import { ruby } from '@codemirror/legacy-modes/mode/ruby'
 import { prepare, type Lang, type Prepared, type RunResult } from './run.ts'
 import { onCompilerDownload } from './runners/cpp.ts'
 import { decodeShare, encodeShare, normalize, sameOutput, type Verdict } from './judge.ts'
+import { SNIPPETS, type CustomSnippet } from './snippets.ts'
 import { animate, stagger } from 'motion'
 import { inject } from '@vercel/analytics'
 
@@ -23,6 +24,7 @@ type Test = { input: string; expected: string }
 type Outcome = { verdict: Verdict | 'ran' | 'running'; result?: RunResult }
 type RightTab = 'all' | 'io' | 'tests'
 type MobileView = 'editor' | 'io' | 'tests'
+type DrawerMode = 'closed' | 'scratchpad' | 'snippets'
 type Theme = 'auto' | 'dark' | 'light'
 type BoxSurface = 'glass' | 'editorial' | 'hairline' | 'frameless'
 type BoxFont = 'mono' | 'editorial' | 'clean'
@@ -201,6 +203,8 @@ const resizerEl = $('#pane-resizer')
 const textboxShellEl = $('#textbox-shell')
 const testsTabPillEl = $('#tests-tab-pill')
 const mobileTestCountEl = $('#mobile-test-count')
+const sideDrawerEl = $('#side-drawer')
+const scratchpadEl = $<HTMLTextAreaElement>('#scratchpad')
 const prefersReducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
 
 const setStatus = (text: string) => { statusEl.textContent = text }
@@ -571,6 +575,137 @@ function stopElapsedTicker() {
   clearInterval(elapsedTimer)
 }
 
+let customSnippets: CustomSnippet[] = load('custom-snippets', [])
+const snippetSearchEl = $<HTMLInputElement>('#snippet-search')
+const snippetFormEl = $<HTMLFormElement>('#custom-snippet-form')
+const snippetTitleInput = $<HTMLInputElement>('#custom-snippet-title')
+const snippetCodeInput = $<HTMLTextAreaElement>('#custom-snippet-code')
+const expandedSnippets = new Set<string>()
+
+function insertAtCursor(text: string, label: string) {
+  const sel = view.state.selection.main
+  view.dispatch({
+    changes: { from: sel.from, to: sel.to, insert: text },
+    selection: { anchor: sel.from + text.length },
+  })
+  view.focus()
+  setStatus(`Inserted "${label}" snippet.`)
+}
+
+function renderSnippets() {
+  $('#snippet-lang-tag').textContent = LANG_TAGS[lang]
+  const q = snippetSearchEl.value.trim().toLowerCase()
+  const list = $('#snippet-list')
+
+  type RenderItem = { id: string; title: string; desc: string; tag: string; code: string; custom?: boolean }
+  const customForLang: RenderItem[] = customSnippets
+    .filter((s) => s.lang === lang)
+    .map((s) => ({ id: s.id, title: s.title, desc: `Saved ${NAMES[lang]} snippet`, tag: 'Custom', code: s.code, custom: true }))
+  const builtins: RenderItem[] = SNIPPETS.map((s) => ({ id: s.id, title: s.title, desc: s.desc, tag: s.tag, code: s.code[lang] }))
+  const items = [...customForLang, ...builtins].filter(
+    (item) => !q || item.title.toLowerCase().includes(q) || item.desc.toLowerCase().includes(q) || item.tag.toLowerCase().includes(q),
+  )
+
+  if (!items.length) {
+    const empty = document.createElement('li')
+    empty.className = 'snippet-empty'
+    empty.textContent = 'No snippets match your search.'
+    list.replaceChildren(empty)
+    return
+  }
+
+  list.replaceChildren(...items.map((item) => {
+    const li = document.createElement('li')
+    li.className = 'snippet-row'
+
+    const line = document.createElement('div')
+    line.className = 'snippet-row-bar'
+
+    const insertBtn = document.createElement('button')
+    insertBtn.type = 'button'
+    insertBtn.className = 'snippet-main'
+    insertBtn.title = `Insert "${item.title}" at cursor`
+    insertBtn.onclick = () => insertAtCursor(item.code, item.title)
+
+    const title = document.createElement('span')
+    title.className = 'snippet-title'
+    title.textContent = item.title
+    const desc = document.createElement('span')
+    desc.className = 'snippet-desc'
+    desc.textContent = item.desc
+    insertBtn.append(title, desc)
+
+    const rowActions = document.createElement('div')
+    rowActions.className = 'snippet-row-actions'
+
+    const isOpen = expandedSnippets.has(item.id)
+    const previewBtn = document.createElement('button')
+    previewBtn.type = 'button'
+    previewBtn.className = `snippet-icon-btn${isOpen ? ' active' : ''}`
+    previewBtn.setAttribute('aria-label', isOpen ? `Hide ${item.title} preview` : `Preview ${item.title}`)
+    previewBtn.setAttribute('aria-expanded', String(isOpen))
+    previewBtn.title = isOpen ? 'Hide preview' : 'Preview'
+    previewBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>'
+    previewBtn.onclick = () => {
+      if (expandedSnippets.has(item.id)) expandedSnippets.delete(item.id)
+      else expandedSnippets.add(item.id)
+      renderSnippets()
+    }
+    rowActions.append(previewBtn)
+
+    if (item.custom) {
+      const delBtn = document.createElement('button')
+      delBtn.type = 'button'
+      delBtn.className = 'snippet-icon-btn'
+      delBtn.setAttribute('aria-label', `Delete ${item.title}`)
+      delBtn.title = 'Delete custom snippet'
+      delBtn.textContent = '×'
+      delBtn.onclick = () => {
+        customSnippets = customSnippets.filter((s) => s.id !== item.id)
+        save('custom-snippets', customSnippets)
+        expandedSnippets.delete(item.id)
+        renderSnippets()
+      }
+      rowActions.append(delBtn)
+    }
+
+    line.append(insertBtn, rowActions)
+    li.append(line)
+
+    if (isOpen) {
+      const pre = document.createElement('pre')
+      pre.className = 'snippet-preview'
+      pre.textContent = item.code.trimEnd()
+      li.append(pre)
+    }
+    return li
+  }))
+}
+
+snippetSearchEl.oninput = renderSnippets
+$('#save-custom-snippet').onclick = () => {
+  const sel = view.state.selection.main
+  const selectedText = sel.empty ? '' : view.state.doc.sliceString(sel.from, sel.to)
+  snippetCodeInput.value = selectedText
+  snippetTitleInput.value = ''
+  snippetFormEl.hidden = false
+  snippetTitleInput.focus()
+}
+$('#cancel-custom-snippet').onclick = () => {
+  snippetFormEl.hidden = true
+}
+snippetFormEl.onsubmit = (e) => {
+  e.preventDefault()
+  const title = snippetTitleInput.value.trim()
+  const body = snippetCodeInput.value
+  if (!title || !body.trim()) return
+  customSnippets.unshift({ id: `custom-${Date.now()}`, title, lang, code: body.endsWith('\n') ? body : body + '\n' })
+  save('custom-snippets', customSnippets)
+  snippetFormEl.hidden = true
+  renderSnippets()
+  setStatus(`Saved "${title}" for ${NAMES[lang]}.`)
+}
+
 function setLang(next: Lang) {
   lang = next
   save('lang', lang)
@@ -581,6 +716,7 @@ function setLang(next: Lang) {
   setCompileError()
   showRun()
   renderTests()
+  renderSnippets()
   setStatus('')
 }
 
@@ -947,6 +1083,66 @@ function parseBulkSamples(raw: string): Test[] {
   return pairs
 }
 
+// ---- Left Side Drawers (Scratchpad & Code Snippets) ----
+let drawerMode: DrawerMode = 'closed'
+const scratchpadBtn = $<HTMLButtonElement>('#scratchpad-toggle')
+const snippetsBtn = $<HTMLButtonElement>('#snippets-toggle')
+
+function setDrawer(next: DrawerMode) {
+  drawerMode = next
+  sideDrawerEl.hidden = next === 'closed'
+  $('#scratchpad-view').hidden = next !== 'scratchpad'
+  $('#snippets-view').hidden = next !== 'snippets'
+  scratchpadBtn.setAttribute('aria-pressed', String(next === 'scratchpad'))
+  snippetsBtn.setAttribute('aria-pressed', String(next === 'snippets'))
+  if (next === 'scratchpad') scratchpadEl.focus()
+}
+
+scratchpadBtn.onclick = () => setDrawer(drawerMode === 'scratchpad' ? 'closed' : 'scratchpad')
+snippetsBtn.onclick = () => setDrawer(drawerMode === 'snippets' ? 'closed' : 'snippets')
+$('#close-drawer').onclick = () => setDrawer('closed')
+$('#close-drawer-snippets').onclick = () => setDrawer('closed')
+
+scratchpadEl.value = load<string>('scratchpad', '')
+scratchpadEl.oninput = () => persist('scratchpad', scratchpadEl.value, 'scratchpad')
+
+// ---- Problem Stopwatch inside Scratchpad ----
+const stopwatchDisplay = $('#stopwatch-display')
+const stopwatchToggleBtn = $<HTMLButtonElement>('#stopwatch-toggle')
+let swElapsedMs = 0
+let swStartedAt: number | null = null
+let swTimer: number | undefined
+
+function renderStopwatch() {
+  const totalSec = Math.floor((swElapsedMs + (swStartedAt !== null ? Date.now() - swStartedAt : 0)) / 1000)
+  const hrs = Math.floor(totalSec / 3600)
+  const mins = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0')
+  const secs = String(totalSec % 60).padStart(2, '0')
+  stopwatchDisplay.textContent = hrs > 0 ? `${hrs}:${mins}:${secs}` : `${mins}:${secs}`
+  stopwatchToggleBtn.textContent = swStartedAt !== null ? 'Pause' : swElapsedMs > 0 ? 'Resume' : 'Start'
+}
+
+function toggleStopwatch() {
+  if (swStartedAt !== null) {
+    swElapsedMs += Date.now() - swStartedAt
+    swStartedAt = null
+    clearInterval(swTimer)
+  } else {
+    swStartedAt = Date.now()
+    swTimer = setInterval(renderStopwatch, 250)
+  }
+  renderStopwatch()
+}
+
+stopwatchToggleBtn.onclick = toggleStopwatch
+$('#stopwatch-reset').onclick = () => {
+  swStartedAt = null
+  swElapsedMs = 0
+  clearInterval(swTimer)
+  renderStopwatch()
+}
+renderStopwatch()
+
 // ---- Zen Mode (Rightward Expansion + Rightward Off-Screen Exit -> Leftward Re-entry) ----
 const zenBtn = $<HTMLButtonElement>('#zen-toggle')
 let zenFlightSeq = 0
@@ -985,6 +1181,7 @@ function setZenMode(on: boolean, shouldAnimate = true) {
   clearFlightStyles()
 
   if (on) {
+    setDrawer('closed')
     const editorFirst = editorWellEl.getBoundingClientRect()
     const compRect = rightWorkbenchEl.getBoundingClientRect()
     workbenchEl.classList.add('zen-animating')
@@ -1229,7 +1426,10 @@ const getCommands = (): Command[] => [
   { id: 'dim', label: 'Toggle Focus Spotlight (Dim inactive lines)', category: 'Appearance', isActive: () => studio.dim, run: () => saveStudio({ dim: !studio.dim }) },
   { id: 'surf-frameless', label: 'Canvas: Borderless', category: 'Appearance', isActive: () => studio.surface === 'frameless', run: () => saveStudio({ surface: 'frameless' }) },
   { id: 'surf-glass', label: 'Canvas: Framed Glass Box', category: 'Appearance', isActive: () => studio.surface === 'glass', run: () => saveStudio({ surface: 'glass' }) },
-  // Layout Swap
+  // Side Tools & Layout
+  { id: 'drawer-scratch', label: 'Toggle Algorithm Scratchpad', category: 'Tools', isActive: () => drawerMode === 'scratchpad', run: () => setDrawer(drawerMode === 'scratchpad' ? 'closed' : 'scratchpad') },
+  { id: 'drawer-snip', label: 'Toggle Competitive Code Snippets', category: 'Tools', isActive: () => drawerMode === 'snippets', run: () => setDrawer(drawerMode === 'snippets' ? 'closed' : 'snippets') },
+  { id: 'stopwatch', label: 'Start / Pause Problem Stopwatch', category: 'Tools', isActive: () => swStartedAt !== null, run: () => { setDrawer('scratchpad'); toggleStopwatch() } },
   { id: 'swap-split', label: 'Swap Editor Left / Right', category: 'Layout', isActive: () => studio.layout === 'split-right', run: () => saveStudio({ layout: studio.layout === 'split-right' ? 'split-left' : 'split-right' }, [editorWellEl, rightWorkbenchEl]) },
   // Streamlined Theme & Typography
   { id: 'theme-auto', label: 'Theme: Same as System', category: 'Theme', isActive: () => studio.theme === 'auto', run: () => saveStudio({ theme: 'auto' }) },

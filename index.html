@@ -159,6 +159,24 @@
           </svg>
         </button>
 
+        <div class="rail-sep" aria-hidden="true"></div>
+
+        <button type="button" id="scratchpad-toggle" class="rail-btn" aria-pressed="false" aria-label="Algorithm scratchpad" title="Algorithm Scratchpad &amp; Notes">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+            <polyline points="14 2 14 8 20 8" />
+            <line x1="8" y1="13" x2="16" y2="13" />
+            <line x1="8" y1="17" x2="13" y2="17" />
+          </svg>
+        </button>
+
+        <button type="button" id="snippets-toggle" class="rail-btn" aria-pressed="false" aria-label="Code snippets" title="Competitive Code Snippets">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="16 18 22 12 16 6" />
+            <polyline points="8 6 2 12 8 18" />
+          </svg>
+        </button>
+
         <button type="button" id="download-code" class="rail-btn rail-bottom" aria-label="Download source file" title="Download Source File">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -166,6 +184,60 @@
             <line x1="12" y1="15" x2="12" y2="3" />
           </svg>
         </button>
+      </aside>
+
+      <!-- Collapsible Left Side Drawers (Scratchpad & Code Snippets) -->
+      <aside id="side-drawer" class="side-drawer glass-card" hidden aria-label="Side panel">
+        <div id="scratchpad-view" class="drawer-pane" hidden>
+          <div class="drawer-head">
+            <h2 class="editorial-label">Scratchpad</h2>
+            <button type="button" id="close-drawer" class="ghost-btn small" aria-label="Close side drawer">Close</button>
+          </div>
+          <div class="stopwatch-bar" aria-label="Problem stopwatch">
+            <span class="stopwatch-label">Timer</span>
+            <span id="stopwatch-display" class="stopwatch-time tabular">00:00</span>
+            <div class="stopwatch-actions">
+              <button type="button" id="stopwatch-toggle" class="ghost-btn small">Start</button>
+              <button type="button" id="stopwatch-reset" class="ghost-btn small" aria-label="Reset timer">Reset</button>
+            </div>
+          </div>
+          <p class="drawer-sub">Jot complexity estimates, recurrence math, or test edge cases. Auto-saved locally.</p>
+          <textarea id="scratchpad" spellcheck="false" placeholder="O(N log N) time · 2 <= N <= 2e5&#10;Edge case: negative values / overflow…"></textarea>
+          <details class="complexity-ref">
+            <summary>Time complexity guide (~10⁸ ops/s)</summary>
+            <div class="complexity-grid tabular">
+              <span>N ≤ 11</span><span>O(N!)</span>
+              <span>N ≤ 22</span><span>O(2ᴺ)</span>
+              <span>N ≤ 400</span><span>O(N³)</span>
+              <span>N ≤ 5,000</span><span>O(N²)</span>
+              <span>N ≤ 2×10⁵</span><span>O(N log N)</span>
+              <span>N ≤ 10⁷</span><span>O(N)</span>
+            </div>
+          </details>
+        </div>
+
+        <div id="snippets-view" class="drawer-pane" hidden>
+          <div class="drawer-head">
+            <div class="drawer-title-group">
+              <h2 class="editorial-label">Snippets</h2>
+              <span id="snippet-lang-tag" class="snippet-lang-pill">C++</span>
+            </div>
+            <div class="drawer-head-actions">
+              <button type="button" id="save-custom-snippet" class="ghost-btn small" title="Save selected editor lines as a reusable snippet">+ Save</button>
+              <button type="button" id="close-drawer-snippets" class="ghost-btn small" aria-label="Close snippets drawer">Close</button>
+            </div>
+          </div>
+          <input type="search" id="snippet-search" class="snippet-search" placeholder="Filter…" aria-label="Filter code snippets" />
+          <form id="custom-snippet-form" class="custom-snippet-form" hidden>
+            <input type="text" id="custom-snippet-title" class="snippet-search" placeholder="Snippet title (e.g. Segment Tree)" required />
+            <textarea id="custom-snippet-code" class="custom-snippet-code" rows="4" spellcheck="false" placeholder="Paste or edit snippet code…" required></textarea>
+            <div class="custom-snippet-actions">
+              <button type="button" id="cancel-custom-snippet" class="ghost-btn small">Cancel</button>
+              <button type="submit" class="glass-pill small">Save</button>
+            </div>
+          </form>
+          <ul id="snippet-list" class="snippet-list"></ul>
+        </div>
       </aside>
 
       <!-- Main Split Workbench -->
