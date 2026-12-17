@@ -64,6 +64,7 @@
             <h2>Output</h2>
             <span class="verdict" id="run-verdict"></span>
             <span class="time" id="run-time"></span>
+            <button type="button" id="save-to-tests" class="small" hidden>+ Test</button>
             <button type="button" id="download-output" class="small" hidden>Download</button>
           </div>
           <pre id="stdout" data-empty="Run your code to see what it prints."></pre>
@@ -74,7 +75,15 @@
           <div class="side-head">
             <h2 id="tests-title">Sample tests</h2>
             <kbd>Ctrl + Shift + Enter</kbd>
+            <button type="button" id="toggle-bulk" class="small">Paste samples</button>
             <button type="button" id="run-all">Run all tests</button>
+          </div>
+          <div id="bulk-panel" class="bulk-panel" hidden>
+            <textarea id="bulk-input" spellcheck="false" placeholder="Paste Codeforces / AtCoder samples (Input ... Output ...)"></textarea>
+            <div class="bulk-actions">
+              <button type="button" id="cancel-bulk" class="small">Cancel</button>
+              <button type="button" id="apply-bulk" class="primary small">Import tests</button>
+            </div>
           </div>
           <p id="no-tests">Solving a contest problem? Add its sample input and expected output, and see Accepted or Wrong answer for each one.</p>
           <ol id="test-list"></ol>

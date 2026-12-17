@@ -260,3 +260,47 @@ test('light theme and code font size, kept after a reload', async ({ page }) => 
   await page.emulateMedia({ colorScheme: 'light' })
   expect(await bg()).toBe('rgb(245, 248, 251)')
 })
+
+test('+ Test saves the executed input even if stdin is edited afterwards, and Paste samples imports tests', async ({ page }) => {
+  await open(page, 'js', PROGRAMS.js.good, [])
+  await expect(page.locator('#bulk-panel')).toBeHidden()
+  await page.locator('#stdin').fill('10 15\n')
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect(page.locator('#stdout')).toHaveText('25\n')
+
+  await page.locator('#stdin').fill('99 99\n')
+  await page.locator('#save-to-tests').click()
+  await expect(page.locator('#status')).toHaveText('Saved run as Test 1.')
+  await expect(page.locator('#test-list > li')).toHaveCount(1)
+  await expect(page.locator('#test-list > li').first().locator('.input')).toHaveValue('10 15\n')
+  await expect(page.locator('#test-list > li').first().locator('.expected')).toHaveValue('25\n')
+
+  await page.locator('#toggle-bulk').click()
+  await expect(page.locator('#bulk-panel')).toBeVisible()
+  await page.locator('#cancel-bulk').click()
+  await expect(page.locator('#bulk-panel')).toBeHidden()
+
+  await page.locator('#toggle-bulk').click()
+  await page.locator('#bulk-input').fill('Input\nCopy\n1 2\nOutput\nCopy\n3\n')
+  await page.locator('#apply-bulk').click()
+  await expect(page.locator('#bulk-panel')).toBeHidden()
+  await expect(page.locator('#status')).toHaveText('Imported 1 test.')
+  await expect(page.locator('#test-list > li')).toHaveCount(2)
+  await expect(page.locator('#test-list > li').nth(1).locator('.input')).toHaveValue('1 2\n')
+  await expect(page.locator('#test-list > li').nth(1).locator('.expected')).toHaveValue('3\n')
+
+  await page.getByRole('button', { name: 'Run all tests' }).click()
+  await expect(verdict(page, 0)).toHaveText('Accepted')
+  await expect(verdict(page, 1)).toHaveText('Accepted')
+
+  // Warn when localStorage quota is exceeded.
+  await page.evaluate(() => {
+    Storage.prototype.setItem = () => { throw new DOMException('Quota exceeded', 'QuotaExceededError') }
+  })
+  await page.locator('#save-to-tests').click()
+  await expect(page.locator('#status')).toContainText('Too large to keep after a reload.')
+  await page.locator('#toggle-bulk').click()
+  await page.locator('#bulk-input').fill('Input\n3 4\nOutput\n7\n')
+  await page.locator('#apply-bulk').click()
+  await expect(page.locator('#status')).toContainText('Too large to keep after a reload.')
+})
