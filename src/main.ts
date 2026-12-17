@@ -4,7 +4,7 @@ import { EditorView, keymap } from '@codemirror/view'
 import { Compartment, Prec } from '@codemirror/state'
 import { HighlightStyle, indentUnit, syntaxHighlighting } from '@codemirror/language'
 import { tags as t } from '@lezer/highlight'
-import { completeAnyWord } from '@codemirror/autocomplete'
+import { completeAnyWord, snippet, snippetCompletion, type CompletionContext } from '@codemirror/autocomplete'
 import { EditorState } from '@codemirror/state'
 import { cpp } from '@codemirror/lang-cpp'
 import { java } from '@codemirror/lang-java'
@@ -17,6 +17,7 @@ import { ruby } from '@codemirror/legacy-modes/mode/ruby'
 import { prepare, type Lang, type Prepared, type RunResult } from './run.ts'
 import { onCompilerDownload } from './runners/cpp.ts'
 import { decodeShare, encodeShare, normalize, sameOutput, type Verdict } from './judge.ts'
+import { escapeSnippetText, SNIPPET_PREFIX_RE, SNIPPETS, type CustomSnippet } from './snippets.ts'
 import { inject } from '@vercel/analytics'
 
 type Test = { input: string; expected: string }
@@ -179,7 +180,33 @@ const EDITOR_LANGS: Record<Lang, () => LanguageSupport | ReturnType<typeof Strea
 }
 // The C, C++, Java, PHP and Ruby modes bring no completions of their own, so suggest the words already in the file.
 const words = EditorState.languageData.of(() => [{ autocomplete: completeAnyWord }])
-const languageFor = (l: Lang) => ['c', 'cpp', 'java', 'php', 'ruby'].includes(l) ? [EDITOR_LANGS[l](), words] : EDITOR_LANGS[l]()
+let customSnippets: CustomSnippet[] = load('custom-snippets', [])
+
+function snippetsForLang(targetLang: Lang) {
+  const custom = customSnippets
+    .filter((s) => s.lang === targetLang)
+    .map((s) => ({ id: s.id, prefix: s.prefix, title: s.title, desc: `Custom ${NAMES[targetLang]} snippet`, code: s.code, custom: true }))
+  const builtins = SNIPPETS.map((s) => ({ id: s.id, prefix: s.prefix, title: s.title, desc: s.desc, code: s.code[targetLang], custom: false }))
+  return [...custom, ...builtins]
+}
+
+function completeSnippets(ctx: CompletionContext) {
+  const word = ctx.matchBefore(/[A-Za-z_][A-Za-z0-9_-]*/)
+  if (!word || (word.from === word.to && !ctx.explicit)) return null
+  return {
+    from: word.from,
+    options: snippetsForLang(lang).map((s) =>
+      snippetCompletion(s.code, { label: s.prefix, detail: s.title, type: 'snippet' }),
+    ),
+    validFor: /^[A-Za-z0-9_-]*$/,
+  }
+}
+
+const snippetSource = EditorState.languageData.of(() => [{ autocomplete: completeSnippets }])
+
+const languageFor = (l: Lang) => ['c', 'cpp', 'java', 'php', 'ruby'].includes(l)
+  ? [EDITOR_LANGS[l](), words, snippetSource]
+  : [EDITOR_LANGS[l](), snippetSource]
 
 const view = new EditorView({
   doc: code[lang],
@@ -210,6 +237,7 @@ function setLang(next: Lang) {
   compileErrorEl.hidden = true
   showRun()
   renderTests()
+  renderSnippets()
   setStatus('')
 }
 
@@ -447,7 +475,7 @@ const langSelect = $<HTMLSelectElement>('#lang')
 langSelect.replaceChildren(...LANGS.map((l) => new Option(NAMES[l], l)))
 langSelect.onchange = () => setLang(langSelect.value as Lang)
 document.addEventListener('keydown', (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.defaultPrevented) { e.preventDefault(); if (e.shiftKey) runTests(); else runCode() }
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.defaultPrevented && !document.querySelector('dialog[open]')) { e.preventDefault(); if (e.shiftKey) runTests(); else runCode() }
 })
 if (/Mac|iPhone|iPad/.test(navigator.platform)) for (const k of document.querySelectorAll('kbd')) k.textContent = k.textContent!.replace('Ctrl', '⌘')
 
@@ -462,6 +490,151 @@ $<HTMLButtonElement>('#share').onclick = async (e) => {
     button.textContent = 'Link is in the address bar'
   }
   setTimeout(() => { button.textContent = 'Copy share link' }, 2000)
+}
+
+const snippetsDialog = $<HTMLDialogElement>('#snippets-dialog')
+const snippetSearch = $<HTMLInputElement>('#snippet-search')
+const snippetForm = $<HTMLFormElement>('#custom-snippet-form')
+const snippetPrefixInput = $<HTMLInputElement>('#custom-snippet-prefix')
+const snippetTitleInput = $<HTMLInputElement>('#custom-snippet-title')
+const snippetCodeInput = $<HTMLTextAreaElement>('#custom-snippet-code')
+const expandedSnippets = new Set<string>()
+
+function insertSnippetTemplate(template: string, title: string) {
+  const sel = view.state.selection.main
+  snippet(template)(view, null, sel.from, sel.to)
+  snippetsDialog.close()
+  view.focus()
+  setStatus(`Inserted "${title}" snippet.`)
+}
+
+function renderSnippets() {
+  $('#snippets-lang').textContent = NAMES[lang]
+  const q = snippetSearch.value.trim().toLowerCase()
+  const items = snippetsForLang(lang).filter(
+    (s) => !q || s.title.toLowerCase().includes(q) || s.prefix.toLowerCase().includes(q) || s.desc.toLowerCase().includes(q),
+  )
+  const list = $('#snippet-list')
+  if (!items.length) {
+    const empty = document.createElement('li')
+    empty.className = 'snippet-empty'
+    empty.textContent = 'No snippets match your search.'
+    list.replaceChildren(empty)
+    return
+  }
+  list.replaceChildren(...items.map((item) => {
+    const li = document.createElement('li')
+    li.className = 'snippet-item'
+    const row = document.createElement('div')
+    row.className = 'snippet-row'
+
+    const meta = document.createElement('div')
+    meta.className = 'snippet-meta'
+    const title = document.createElement('span')
+    title.className = 'snippet-title'
+    title.textContent = item.title
+    const prefix = document.createElement('code')
+    prefix.className = 'snippet-prefix'
+    prefix.textContent = item.prefix
+    const desc = document.createElement('span')
+    desc.className = 'snippet-desc'
+    desc.textContent = item.desc
+    const head = document.createElement('div')
+    head.className = 'snippet-head'
+    head.append(title, prefix)
+    meta.append(head, desc)
+
+    const actions = document.createElement('div')
+    actions.className = 'snippet-actions'
+    const insertBtn = document.createElement('button')
+    insertBtn.type = 'button'
+    insertBtn.className = 'small'
+    insertBtn.textContent = 'Insert'
+    insertBtn.onclick = () => insertSnippetTemplate(item.code, item.title)
+
+    const previewBtn = document.createElement('button')
+    previewBtn.type = 'button'
+    previewBtn.className = 'small'
+    const open = expandedSnippets.has(item.id)
+    previewBtn.textContent = open ? 'Hide' : 'Preview'
+    previewBtn.onclick = () => {
+      if (expandedSnippets.has(item.id)) expandedSnippets.delete(item.id)
+      else expandedSnippets.add(item.id)
+      renderSnippets()
+    }
+    actions.append(insertBtn, previewBtn)
+
+    if (item.custom) {
+      const delBtn = document.createElement('button')
+      delBtn.type = 'button'
+      delBtn.className = 'small'
+      delBtn.textContent = 'Delete'
+      delBtn.onclick = () => {
+        customSnippets = customSnippets.filter((s) => s.id !== item.id)
+        const saved = save('custom-snippets', customSnippets)
+        expandedSnippets.delete(item.id)
+        renderSnippets()
+        if (!saved) setStatus('Deleted snippet, but browser storage is full.')
+      }
+      actions.append(delBtn)
+    }
+
+    row.append(meta, actions)
+    li.append(row)
+    if (open) {
+      const pre = document.createElement('pre')
+      pre.className = 'snippet-preview'
+      pre.textContent = item.code.trimEnd()
+      li.append(pre)
+    }
+    return li
+  }))
+}
+
+$('#snippets-button').onclick = () => {
+  snippetSearch.value = ''
+  snippetForm.hidden = true
+  renderSnippets()
+  snippetsDialog.showModal()
+}
+$('#close-snippets').onclick = () => snippetsDialog.close()
+snippetsDialog.onclick = (e) => {
+  if (e.target !== snippetsDialog || e.detail === 0) return
+  const r = snippetsDialog.getBoundingClientRect()
+  if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) snippetsDialog.close()
+}
+snippetSearch.oninput = renderSnippets
+snippetPrefixInput.oninput = () => snippetPrefixInput.setCustomValidity('')
+
+$('#new-snippet').onclick = () => {
+  const sel = view.state.selection.main
+  snippetCodeInput.value = sel.empty ? '' : escapeSnippetText(view.state.doc.sliceString(sel.from, sel.to))
+  snippetPrefixInput.value = ''
+  snippetPrefixInput.setCustomValidity('')
+  snippetTitleInput.value = ''
+  snippetForm.hidden = false
+  snippetPrefixInput.focus()
+}
+$('#cancel-custom-snippet').onclick = () => { snippetForm.hidden = true }
+snippetForm.onsubmit = (e) => {
+  e.preventDefault()
+  const prefix = snippetPrefixInput.value.trim()
+  const title = snippetTitleInput.value.trim()
+  const body = snippetCodeInput.value
+  if (!SNIPPET_PREFIX_RE.test(prefix)) {
+    snippetPrefixInput.setCustomValidity('Prefix must start with a letter or _, followed by letters, digits, _ or -.')
+    snippetPrefixInput.reportValidity()
+    snippetPrefixInput.focus()
+    return
+  }
+  if (!title || !body.trim()) return
+  customSnippets.unshift({ id: `custom-${Date.now()}`, prefix, title, lang, code: body })
+  const saved = save('custom-snippets', customSnippets)
+  snippetForm.hidden = true
+  renderSnippets()
+  setStatus(saved
+    ? `Saved snippet "${prefix}" for ${NAMES[lang]}.`
+    : `Saved snippet "${prefix}" for ${NAMES[lang]}. Too large to keep after a reload.`)
 }
 
 // A share link overrides what this browser had saved.
