@@ -34,6 +34,7 @@
     "@vercel/analytics": "^2.0.1",
     "@yowasp/clang": "^22.0.0-git20542-10",
     "codemirror": "^6.0.2",
+    "motion": "^15.0.3",
     "pyodide": "^314.0.6",
     "sucrase": "^3.35.1",
     "typescript": "^7.0.2",
