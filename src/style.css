@@ -148,6 +148,10 @@ kbd { font: 12px var(--font-code); color: var(--muted); }
 .tests { margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--line); }
 #no-tests { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
 
+#jump-error {
+  margin-bottom: 6px;
+}
+
 #compile-error {
   margin: 0 0 14px;
   padding: 10px 12px;
