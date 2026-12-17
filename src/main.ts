@@ -464,6 +464,53 @@ $<HTMLButtonElement>('#share').onclick = async (e) => {
   setTimeout(() => { button.textContent = 'Copy share link' }, 2000)
 }
 
+const scratchpadDialog = $<HTMLDialogElement>('#scratchpad-dialog')
+const scratchpadEl = $<HTMLTextAreaElement>('#scratchpad')
+const stopwatchDisplay = $('#stopwatch-display')
+const stopwatchToggleBtn = $<HTMLButtonElement>('#stopwatch-toggle')
+let swElapsedMs = 0
+let swStartedAt: number | null = null
+let swTimer: number | undefined
+
+function renderStopwatch() {
+  const totalSec = Math.floor((swElapsedMs + (swStartedAt !== null ? Date.now() - swStartedAt : 0)) / 1000)
+  const hrs = Math.floor(totalSec / 3600)
+  const mins = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0')
+  const secs = String(totalSec % 60).padStart(2, '0')
+  stopwatchDisplay.textContent = hrs > 0 ? `${hrs}:${mins}:${secs}` : `${mins}:${secs}`
+  stopwatchToggleBtn.textContent = swStartedAt !== null ? 'Pause' : swElapsedMs > 0 ? 'Resume' : 'Start'
+}
+
+stopwatchToggleBtn.onclick = () => {
+  if (swStartedAt !== null) {
+    swElapsedMs += Date.now() - swStartedAt
+    swStartedAt = null
+    clearInterval(swTimer)
+  } else {
+    swStartedAt = Date.now()
+    swTimer = window.setInterval(renderStopwatch, 250)
+  }
+  renderStopwatch()
+}
+
+$('#stopwatch-reset').onclick = () => {
+  swStartedAt = null
+  swElapsedMs = 0
+  clearInterval(swTimer)
+  renderStopwatch()
+}
+
+scratchpadEl.value = load<string>('scratchpad', '')
+scratchpadEl.oninput = () => save('scratchpad', scratchpadEl.value)
+renderStopwatch()
+
+$('#scratchpad-button').onclick = () => {
+  scratchpadDialog.showModal()
+  scratchpadEl.focus()
+}
+$('#close-scratchpad').onclick = () => scratchpadDialog.close()
+scratchpadDialog.onclick = (e) => { if (e.target === scratchpadDialog) scratchpadDialog.close() }
+
 // A share link overrides what this browser had saved.
 const shared = location.hash.length > 1 ? await decodeShare(location.hash.slice(1)) : null
 if (shared && Object.hasOwn(NAMES, shared.lang)) {

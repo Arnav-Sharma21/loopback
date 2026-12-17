@@ -260,3 +260,20 @@ test('light theme and code font size, kept after a reload', async ({ page }) => 
   await page.emulateMedia({ colorScheme: 'light' })
   expect(await bg()).toBe('rgb(245, 248, 251)')
 })
+
+test('scratchpad notes persist across reload and stopwatch counts and resets cleanly', async ({ page }) => {
+  await open(page, 'js', 'print(1)', [])
+  await page.getByRole('button', { name: 'Scratchpad' }).click()
+  await page.locator('#scratchpad').fill('O(N log N) DP transition')
+  await page.locator('#stopwatch-toggle').click()
+  await page.waitForTimeout(1150)
+  expect(await page.locator('#stopwatch-display').textContent()).not.toBe('00:00')
+  await page.locator('#stopwatch-toggle').click()
+  await expect(page.locator('#stopwatch-toggle')).toHaveText('Resume')
+  await page.locator('#stopwatch-reset').click()
+  await expect(page.locator('#stopwatch-display')).toHaveText('00:00')
+
+  await page.reload()
+  await page.getByRole('button', { name: 'Scratchpad' }).click()
+  await expect(page.locator('#scratchpad')).toHaveValue('O(N log N) DP transition')
+})

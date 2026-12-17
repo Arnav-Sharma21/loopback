@@ -30,6 +30,7 @@
         Language
         <select id="lang"></select>
       </label>
+      <button type="button" id="scratchpad-button">Scratchpad</button>
       <button type="button" id="display-button" popovertarget="display" aria-label="Display settings" title="Display settings">Aa</button>
       <button type="button" id="share">Copy share link</button>
       <div id="display" popover>
@@ -84,6 +85,34 @@
     </main>
 
     <footer id="status" role="status" aria-live="polite"></footer>
+
+    <dialog id="scratchpad-dialog" aria-labelledby="scratchpad-title">
+      <div class="scratchpad-head">
+        <h2 id="scratchpad-title">Scratchpad &amp; Timer</h2>
+        <button type="button" id="close-scratchpad" class="small">Close</button>
+      </div>
+      <div class="stopwatch-bar" aria-label="Problem stopwatch">
+        <span class="stopwatch-label">Problem timer</span>
+        <span id="stopwatch-display" class="stopwatch-time">00:00</span>
+        <div class="stopwatch-actions">
+          <button type="button" id="stopwatch-toggle" class="small">Start</button>
+          <button type="button" id="stopwatch-reset" class="small">Reset</button>
+        </div>
+      </div>
+      <textarea id="scratchpad" spellcheck="false" placeholder="Jot complexity, recurrences, or edge cases (saved locally)..."></textarea>
+      <details class="complexity-ref">
+        <summary>Time complexity guide (~10⁸ ops/s)</summary>
+        <div class="complexity-grid">
+          <span>N ≤ 11</span><span>O(N!)</span>
+          <span>N ≤ 22</span><span>O(2ᴺ)</span>
+          <span>N ≤ 400</span><span>O(N³)</span>
+          <span>N ≤ 5,000</span><span>O(N²)</span>
+          <span>N ≤ 2×10⁵</span><span>O(N log N)</span>
+          <span>N ≤ 10⁷</span><span>O(N)</span>
+        </div>
+      </details>
+    </dialog>
+
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
