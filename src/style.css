@@ -207,6 +207,40 @@ textarea {
 .out .stderr { color: var(--err-text); margin-top: 6px; }
 .diff { margin: 6px 0 0; font-size: 13px; color: var(--wa); }
 
+/* Snippets dialog */
+#snippets-dialog {
+  width: min(560px, calc(100vw - 32px));
+  max-height: 82dvh;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--ink-2);
+  color: var(--paper);
+}
+#snippets-dialog[open] { display: flex; flex-direction: column; gap: 10px; }
+#snippets-dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
+.snippets-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.snippets-head h2 { margin: 0; font-size: 17px; }
+.snippets-head-actions { display: flex; gap: 8px; }
+#snippet-search { padding: 6px 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--ink); color: var(--paper); font: inherit; }
+.snippet-form { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--ink); }
+.snippet-form-row { display: grid; grid-template-columns: 1fr 1.6fr; gap: 8px; }
+.snippet-form label { display: grid; gap: 4px; font-size: 12.5px; color: var(--muted); }
+.snippet-form input { padding: 5px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--ink-2); color: var(--paper); font: inherit; }
+.snippet-form textarea { min-height: 70px; width: 100%; }
+.snippet-form-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.snippet-list { list-style: none; margin: 0; padding: 0; overflow: auto; display: grid; gap: 8px; }
+.snippet-item { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; background: var(--ink); display: grid; gap: 6px; }
+.snippet-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.snippet-meta { display: grid; gap: 2px; min-width: 0; }
+.snippet-head { display: flex; align-items: center; gap: 8px; }
+.snippet-title { font-weight: 600; font-size: 14px; }
+.snippet-prefix { font: 12px var(--font-code); color: var(--muted); background: var(--ink-2); padding: 1px 6px; border-radius: 4px; border: 1px solid var(--line); }
+.snippet-desc { font-size: 12.5px; color: var(--muted); }
+.snippet-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.snippet-preview { margin: 0; padding: 8px; border-radius: 4px; background: var(--ink-2); border: 1px solid var(--line); font: 12.5px/1.45 var(--font-code); overflow: auto; white-space: pre; }
+.snippet-empty { padding: 12px; text-align: center; color: var(--muted); font-size: 13px; }
+
 #status {
   min-height: 34px;
   padding: 7px 20px;

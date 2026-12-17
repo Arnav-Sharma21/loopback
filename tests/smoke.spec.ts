@@ -260,3 +260,29 @@ test('light theme and code font size, kept after a reload', async ({ page }) => 
   await page.emulateMedia({ colorScheme: 'light' })
   expect(await bg()).toBe('rgb(245, 248, 251)')
 })
+
+test('snippets: create custom snippet with placeholders, reload, insert via prefix, and isolate by language', async ({ page }) => {
+  await open(page, 'cpp', '', [])
+  await page.getByRole('button', { name: 'Snippets' }).click()
+  await page.getByRole('button', { name: '+ New snippet' }).click()
+  await page.locator('#custom-snippet-prefix').fill('mysum')
+  await page.locator('#custom-snippet-title').fill('Custom sum helper')
+  await page.locator('#custom-snippet-code').fill('long long ${1:val} = ${2:42};')
+  await page.getByRole('button', { name: 'Save snippet' }).click()
+  await expect(page.locator('#snippet-list')).toContainText('Custom sum helper')
+
+  await page.reload()
+  await page.locator('.cm-content').click()
+  await page.keyboard.type('mysum')
+  await expect(page.locator('.cm-tooltip-autocomplete')).toContainText('mysum')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('ans')
+  await page.keyboard.press('Tab')
+  await page.keyboard.type('99')
+  await expect(page.locator('.cm-content')).toContainText('long long ans = 99;')
+
+  // Language isolation: C++ custom snippet must not appear when switched to Python.
+  await page.locator('#lang').selectOption('python')
+  await page.getByRole('button', { name: 'Snippets' }).click()
+  await expect(page.locator('#snippet-list')).not.toContainText('Custom sum helper')
+})

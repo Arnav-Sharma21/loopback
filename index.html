@@ -30,6 +30,7 @@
         Language
         <select id="lang"></select>
       </label>
+      <button type="button" id="snippets-button">Snippets</button>
       <button type="button" id="display-button" popovertarget="display" aria-label="Display settings" title="Display settings">Aa</button>
       <button type="button" id="share">Copy share link</button>
       <div id="display" popover>
@@ -84,6 +85,32 @@
     </main>
 
     <footer id="status" role="status" aria-live="polite"></footer>
+
+    <dialog id="snippets-dialog" aria-labelledby="snippets-title">
+      <div class="snippets-head">
+        <h2 id="snippets-title">Snippets (<span id="snippets-lang">C++</span>)</h2>
+        <div class="snippets-head-actions">
+          <button type="button" id="new-snippet" class="small">+ New snippet</button>
+          <button type="button" id="close-snippets" class="small">Close</button>
+        </div>
+      </div>
+      <input type="search" id="snippet-search" placeholder="Filter snippets by name or prefix..." aria-label="Filter snippets" />
+      <form id="custom-snippet-form" class="snippet-form" hidden>
+        <div class="snippet-form-row">
+          <label>Prefix <input type="text" id="custom-snippet-prefix" placeholder="e.g. dbg" required /></label>
+          <label>Title <input type="text" id="custom-snippet-title" placeholder="e.g. Debug print" required /></label>
+        </div>
+        <label>Code (supports ${1:placeholder} tab stops)
+          <textarea id="custom-snippet-code" rows="4" spellcheck="false" placeholder="cout << ${1:x} << '\n';" required></textarea>
+        </label>
+        <div class="snippet-form-actions">
+          <button type="button" id="cancel-custom-snippet" class="small">Cancel</button>
+          <button type="submit" class="primary small">Save snippet</button>
+        </div>
+      </form>
+      <ul id="snippet-list" class="snippet-list"></ul>
+    </dialog>
+
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
