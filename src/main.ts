@@ -161,6 +161,7 @@ let tests: Test[] = load('tests', [])
 let outcomes: (Outcome | undefined)[] = []
 let cache: { key: string; prepared: Prepared } | undefined
 let busy = false
+let starting = true // the startup setLang() below replaces the document; that is not an edit, so keep a share link's hash
 const started = new Set<Lang>()
 let previousWorkspace: {
   prevLang: Lang
@@ -304,7 +305,7 @@ const view = new EditorView({
     EditorView.updateListener.of((u) => {
       if (u.docChanged) {
         code[lang] = u.state.doc.toString()
-        clearUrlHashIfShared()
+        if (!starting) clearUrlHashIfShared()
         persist('code:' + lang, code[lang], 'code')
       }
     }),
@@ -367,7 +368,8 @@ function buildDiffHtml(expected: string, actual: string): string {
   for (let i = 0; i < Math.max(e.length, a.length); i++) {
     if ((e[i] ?? '') !== (a[i] ?? '')) {
       const { expHtml, actHtml } = renderCharDiffHtml(e[i] ?? '', a[i] ?? '')
-      return `<div class="diff-grid"><span>Expected L${i + 1}:</span><code>${expHtml}</code><span>Actual L${i + 1}:</span><code>${actHtml}</code></div>`
+      return `<div class="char-diff-box"><div class="char-diff-row"><span class="char-diff-tag">Expected L${i + 1}</span><code class="char-diff-content">${expHtml}</code></div>`
+        + `<div class="char-diff-row"><span class="char-diff-tag">Actual L${i + 1}</span><code class="char-diff-content">${actHtml}</code></div></div>`
     }
   }
   return ''
@@ -482,11 +484,24 @@ function verdictOf(r: RunResult, expected: string): Outcome['verdict'] {
 }
 
 function setBusy(on: boolean) {
+  const changed = busy !== on
   busy = on
   if (!on) progressStripEl.hidden = true
   for (const b of document.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('#run, #mobile-run, #run-all, #mobile-run-tests, #add-test, .run-one, .remove, #lang, #restore-workspace')) {
     b.disabled = on
   }
+  // An open command palette shows language commands as disabled while busy; redraw it when that changes.
+  if (changed && cmdDialog.open) {
+    const scrollTop = cmdList.scrollTop
+    renderCommands(cmdSearch.value)
+    cmdList.scrollTop = scrollTop
+  }
+}
+
+// Switch to where a run's results appear (I/O for Run, the tests for Run tests), on mobile and on the desktop tabs.
+function showResults(panel: 'io' | 'tests') {
+  setMobileView(panel)
+  if (workbenchEl.dataset.rightTab !== 'all' && workbenchEl.dataset.rightTab !== panel) setRightTab(panel)
 }
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`
@@ -521,6 +536,7 @@ const crashed = (runLang: Lang, e: unknown) =>
 async function runCode() {
   if (busy) return
   setBusy(true)
+  showResults('io')
   setCompileError()
   showRun({ verdict: 'running' })
   const runLang = lang
@@ -543,6 +559,7 @@ async function runCode() {
 async function runTests(indices = tests.map((_, i) => i)) {
   if (busy || !indices.length) return
   setBusy(true)
+  showResults('tests')
   setCompileError()
   const snapshot = indices.map((i) => ({ i, input: tests[i].input, expected: tests[i].expected }))
   for (const tc of snapshot) showOutcome(tc.i, { verdict: 'running' })
@@ -987,7 +1004,8 @@ window.addEventListener('keydown', (e) => {
 }, { capture: true })
 
 document.addEventListener('keydown', (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+  const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
+  if (mod && !e.shiftKey && !e.altKey && !e.defaultPrevented && e.key.toLowerCase() === 'k') {
     e.preventDefault()
     if (cmdDialog.open) cmdDialog.close()
     else openPalette()
@@ -1006,7 +1024,8 @@ document.addEventListener('keydown', (e) => {
 })
 
 const platformHint = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ?? navigator.userAgent
-if (/Mac|iPhone|iPad/i.test(platformHint)) for (const k of document.querySelectorAll('kbd')) k.textContent = k.textContent!.replace('Ctrl', '⌘')
+const isMac = /Mac|iPhone|iPad/i.test(platformHint)
+if (isMac) for (const k of document.querySelectorAll('kbd')) k.textContent = k.textContent!.replace('Ctrl', '⌘')
 
 const SHARE_ICON_LINK = '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'
 const SHARE_ICON_OK = '<polyline points="20 6 9 17 4 12"/>'
@@ -1085,6 +1104,7 @@ if (shared && Object.hasOwn(NAMES, shared.lang)) {
   startupStatus = 'Invalid share link ignored; kept saved workspace.'
 }
 setLang(lang, false)
+starting = false
 if (startupStatus) setStatus(startupStatus)
 
 // Page views only; no code or test data leaves the tab. Enable Web Analytics on the Vercel project to collect it.

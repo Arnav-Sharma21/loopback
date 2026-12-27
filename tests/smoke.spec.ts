@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
+import { encodeShare } from '../src/judge.ts'
 
 type Lang = 'c' | 'cpp' | 'java' | 'python' | 'js' | 'ts' | 'go' | 'ruby' | 'php'
 
@@ -261,7 +262,7 @@ test('light theme and code font size, kept after a reload', async ({ page }) => 
   expect(await bg()).toBe('rgb(217, 214, 206)')
 })
 
-test('share restore preserves language slots, invalid share warning persists, and mobile keeps share/io usable', async ({ page }) => {
+test('invalid share warning persists, mobile keeps share/io usable, and the palette follows the busy state', async ({ page }) => {
   await page.goto('/')
   await page.evaluate(() => {
     localStorage.setItem('loopback:lang', JSON.stringify('python'))
@@ -289,5 +290,69 @@ test('share restore preserves language slots, invalid share warning persists, an
   await page.getByRole('button', { name: 'Run', exact: true }).click()
   await page.keyboard.press('Control+k')
   await expect(page.getByRole('option', { name: 'Switch language to Python' })).toBeDisabled()
+  // ...and is enabled again in the open palette once the run stops at the time limit.
+  await expect(page.getByRole('option', { name: 'Switch language to Python' })).toBeEnabled()
   await page.keyboard.press('Escape')
+})
+
+test('Restore previous after a share link for another language brings back both languages and the tests', async ({ page }) => {
+  await page.goto('/')
+  await page.evaluate(() => {
+    localStorage.setItem('loopback:lang', JSON.stringify('js'))
+    localStorage.setItem('loopback:code:js', JSON.stringify('print("my js")'))
+    localStorage.setItem('loopback:code:python', JSON.stringify('print("my python")'))
+    localStorage.setItem('loopback:tests', JSON.stringify([{ input: 'my input', expected: 'my output' }]))
+  })
+  const hash = await encodeShare({ lang: 'python', code: 'print("shared")', tests: [{ input: 'shared input', expected: 'shared output' }] })
+  await page.goto('/#' + hash)
+  await page.reload()
+  await expect(page.locator('#lang')).toHaveValue('python')
+  await expect(page.locator('.cm-content')).toHaveText('print("shared")')
+
+  await page.getByRole('button', { name: 'Restore previous' }).click()
+  await expect(page.locator('#share-banner')).toBeHidden()
+  expect(await page.evaluate(() => location.hash)).toBe('')
+
+  await page.reload()
+  await expect(page.locator('#lang')).toHaveValue('js')
+  await expect(page.locator('.cm-content')).toHaveText('print("my js")')
+  await expect(page.locator('#test-list > li')).toHaveCount(1)
+  await expect(page.locator('.input')).toHaveValue('my input')
+  await expect(page.locator('.expected')).toHaveValue('my output')
+  await page.locator('#lang').selectOption('python')
+  await expect(page.locator('.cm-content')).toHaveText('print("my python")')
+})
+
+test('Ctrl+Shift+K deletes the line in the editor and does not open the command palette', async ({ page }) => {
+  await open(page, 'js', 'print(1)\nprint(2)', [])
+  await page.locator('.cm-content').click()
+  await page.keyboard.press('Control+Home')
+  await page.keyboard.press('Control+Shift+K')
+  await expect(page.locator('.cm-content')).toHaveText('print(2)')
+  await expect(page.locator('#command-palette')).toBeHidden()
+  await page.keyboard.press('Control+k')
+  await expect(page.locator('#command-palette')).toBeVisible()
+})
+
+test('Run and Run tests show their results on mobile, in Zen mode, and from the desktop tests tab', async ({ page }) => {
+  await open(page, 'js', PROGRAMS.js.good, [{ input: '1 2\n', expected: '3\n' }])
+  await page.locator('#zen-toggle').click()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.locator('.mobile-seg-btn[data-mobile-view="io"]').click()
+  await expect(page.locator('#stdin')).toBeVisible()
+  await page.locator('.mobile-seg-btn[data-mobile-view="editor"]').click()
+  await page.locator('#mobile-run').click()
+  await expect(page.locator('#stdout')).toBeVisible()
+  await expect(page.locator('#stdout')).toHaveText('5\n')
+  await page.locator('#mobile-run-tests').click()
+  await expect(verdict(page, 0)).toBeVisible()
+  await expect(verdict(page, 0)).toHaveText('Accepted')
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.locator('#zen-toggle').click()
+  await page.getByRole('tab', { name: /Sample tests/ }).click()
+  await expect(page.locator('#stdin')).toBeHidden()
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect(page.locator('#stdout')).toBeVisible()
+  await expect(page.locator('#stdout')).toHaveText('5\n')
 })

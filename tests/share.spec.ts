@@ -59,4 +59,6 @@ test('valid share link replaces saved state', async ({ page }) => {
   expect(stored['loopback:lang']).toBe(JSON.stringify(shared.lang))
   expect(stored['loopback:code:python']).toBe(JSON.stringify(shared.code))
   expect(stored['loopback:tests']).toBe(JSON.stringify(shared.tests))
+  // Opening the link is not an edit: the address bar keeps it.
+  expect(await page.evaluate(() => location.hash)).toBe('#' + hash)
 })

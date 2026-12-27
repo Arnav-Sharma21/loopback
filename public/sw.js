@@ -16,7 +16,7 @@ self.addEventListener("install", (e) => {
     const urls = [...html.matchAll(/(?:src|href)="([^"#]+)"/g)]
       .map((m) => new URL(m[1], self.registration.scope).href)
       .filter((u) => u.startsWith(location.origin));
-    await cache.addAll(urls);
+    await cache.addAll([...new Set(urls)]); // addAll rejects duplicates, e.g. href="./" next to the canonical link
   })());
 });
 self.addEventListener("activate", (e) => {
