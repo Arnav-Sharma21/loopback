@@ -2,9 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { transform } from 'sucrase'
 import { EditorState } from '@codemirror/state'
-import { EditorView } from '@codemirror/view'
+import { indentUnit } from '@codemirror/language'
 import { snippet } from '@codemirror/autocomplete'
-import { escapeSnippetText, SNIPPET_PREFIX_RE, SNIPPETS } from './snippets.ts'
+import { SNIPPET_PREFIX_RE, SNIPPETS, snippetTemplate } from './snippets.ts'
 import type { Lang } from './run.ts'
 
 const ALL_LANGS: Lang[] = ['cpp', 'c', 'java', 'python', 'js', 'ts', 'go', 'ruby', 'php']
@@ -41,20 +41,28 @@ test('js and ts snippets expand to valid JavaScript/TypeScript', () => {
   }
 })
 
-test('escapeSnippetText preserves Ruby #{...} and JS ${...} literals through CodeMirror snippet()', () => {
-  const rubyLine = 'puts "x=#{x}, y=${y}"'
-  const escaped = escapeSnippetText(rubyLine)
-  assert.equal(escaped, 'puts "x=#\\{x}, y=$\\{y}"')
-  const state = EditorState.create({ doc: '' })
-  let rendered = ''
-  const fakeView = {
-    state,
-    dispatch(tr: { changes?: { from: number; to: number; insert: string } }) {
-      rendered = state.update({ changes: tr.changes }).state.doc.toString()
-    },
-  } as unknown as EditorView
-  snippet(escaped)(fakeView, null, 0, 0)
-  assert.equal(rendered, rubyLine)
+// Runs the template through CodeMirror's own snippet() on an empty document.
+function insert(body: string) {
+  let state = EditorState.create({ doc: '', extensions: indentUnit.of('\t') })
+  const view = { get state() { return state }, dispatch: (tr: { state: EditorState }) => { state = tr.state } }
+  snippet(snippetTemplate(body))(view as never, null, 0, 0)
+  const { from, to } = state.selection.main
+  return { text: state.doc.toString(), from, to }
+}
+
+test('snippet bodies keep Ruby #{x} and JS ${x} interpolation, with the caret after the text', () => {
+  const ruby = 'puts "x=#{x}, y=${y}"\n'
+  assert.deepEqual(insert(ruby), { text: ruby, from: ruby.length, to: ruby.length })
+  const js = 'print(`${a} + ${b}`.replace(/\\{/g, ""));'
+  assert.deepEqual(insert(js), { text: js, from: js.length, to: js.length })
+})
+
+test('numbered tab stops still work, and the braces around them stay', () => {
+  assert.deepEqual(insert('long long ${1:val} = ${2:42};'), { text: 'long long val = 42;', from: 10, to: 13 })
+  assert.deepEqual(insert('puts "#{${1:x}}"'), { text: 'puts "#{x}"', from: 8, to: 9 })
+  for (const snip of SNIPPETS) {
+    for (const lang of ALL_LANGS) assert.equal(insert(snip.code[lang]).text, expandDefault(snip.code[lang]), `${snip.id} for ${lang}`)
+  }
 })
 
 test('SNIPPET_PREFIX_RE rejects non-completable prefixes like 123', () => {

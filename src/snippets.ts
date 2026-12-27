@@ -2,7 +2,14 @@ import type { Lang } from './run.ts'
 
 export const SNIPPET_PREFIX_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/
 
-export const escapeSnippetText = (text: string) => text.replace(/([#$])\{/g, '$1\\{')
+// CodeMirror's snippet() reads every ${...} and #{...} as a field, so a Ruby "#{x}" or a JS `${x}` would lose its braces.
+// Keep only numbered tab stops (${1}, ${1:text}, ${0}) as fields and escape every other brace, which CodeMirror turns
+// back into a plain one. With no tab stops, a ${0} at the end leaves the caret after the inserted text.
+export function snippetTemplate(body: string): string {
+  const parts = body.split(/(\$\{\d+(?::[^{}\r\n]*)?\})/)
+  const escaped = parts.map((p, i) => (i % 2 ? p : p.replace(/[{}]/g, '\\$&'))).join('')
+  return parts.length > 1 ? escaped : escaped + '${0}'
+}
 
 export type Snippet = {
   id: string

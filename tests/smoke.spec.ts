@@ -328,4 +328,9 @@ test('snippets: create custom snippet with placeholders, reload, insert via pref
   await expect(page.locator('.cm-tooltip-autocomplete')).toContainText('interp')
   await page.locator('.cm-tooltip-autocomplete li', { hasText: 'interp' }).click()
   await expect(page.locator('.cm-content')).toContainText('puts "#{x}"')
+  // Inserted from the dialog, a body with no tab stops leaves the caret after it.
+  await page.getByRole('button', { name: 'Snippets' }).click()
+  await page.locator('#snippet-list > li', { hasText: 'Ruby interpolation' }).getByRole('button', { name: 'Insert' }).click()
+  await page.keyboard.type(' # end')
+  await expect(page.locator('.cm-content')).toContainText('puts "#{x}"puts "#{x}" # end')
 })

@@ -17,7 +17,7 @@ import { ruby } from '@codemirror/legacy-modes/mode/ruby'
 import { prepare, type Lang, type Prepared, type RunResult } from './run.ts'
 import { onCompilerDownload } from './runners/cpp.ts'
 import { decodeShare, encodeShare, normalize, sameOutput, type Verdict } from './judge.ts'
-import { escapeSnippetText, SNIPPET_PREFIX_RE, SNIPPETS, type CustomSnippet } from './snippets.ts'
+import { SNIPPET_PREFIX_RE, SNIPPETS, snippetTemplate, type CustomSnippet } from './snippets.ts'
 import { inject } from '@vercel/analytics'
 
 type Test = { input: string; expected: string }
@@ -196,7 +196,7 @@ function completeSnippets(ctx: CompletionContext) {
   return {
     from: word.from,
     options: snippetsForLang(lang).map((s) =>
-      snippetCompletion(s.code, { label: s.prefix, detail: s.title, type: 'snippet' }),
+      snippetCompletion(snippetTemplate(s.code), { label: s.prefix, detail: s.title, type: 'snippet' }),
     ),
     validFor: /^[A-Za-z0-9_-]*$/,
   }
@@ -502,7 +502,7 @@ const expandedSnippets = new Set<string>()
 
 function insertSnippetTemplate(template: string, title: string) {
   const sel = view.state.selection.main
-  snippet(template)(view, null, sel.from, sel.to)
+  snippet(snippetTemplate(template))(view, null, sel.from, sel.to)
   snippetsDialog.close()
   view.focus()
   setStatus(`Inserted "${title}" snippet.`)
@@ -608,7 +608,7 @@ snippetPrefixInput.oninput = () => snippetPrefixInput.setCustomValidity('')
 
 $('#new-snippet').onclick = () => {
   const sel = view.state.selection.main
-  snippetCodeInput.value = sel.empty ? '' : escapeSnippetText(view.state.doc.sliceString(sel.from, sel.to))
+  snippetCodeInput.value = sel.empty ? '' : view.state.doc.sliceString(sel.from, sel.to)
   snippetPrefixInput.value = ''
   snippetPrefixInput.setCustomValidity('')
   snippetTitleInput.value = ''

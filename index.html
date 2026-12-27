@@ -97,7 +97,7 @@
       <input type="search" id="snippet-search" placeholder="Filter snippets by name or prefix..." aria-label="Filter snippets" />
       <form id="custom-snippet-form" class="snippet-form" hidden>
         <div class="snippet-form-row">
-          <label>Prefix <input type="text" id="custom-snippet-prefix" placeholder="e.g. dbg" pattern="[A-Za-z_][A-Za-z0-9_-]*" title="Start with a letter or _, then letters, digits, _ or -" required /></label>
+          <label>Prefix <input type="text" id="custom-snippet-prefix" placeholder="e.g. dbg" pattern="[A-Za-z_][A-Za-z0-9_\-]*" title="Start with a letter or _, then letters, digits, _ or -" required /></label>
           <label>Title <input type="text" id="custom-snippet-title" placeholder="e.g. Debug print" required /></label>
         </div>
         <label>Code (supports ${1:placeholder} tab stops)
