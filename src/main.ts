@@ -4,7 +4,8 @@ import { EditorView, keymap } from '@codemirror/view'
 import { Compartment, Prec, EditorState } from '@codemirror/state'
 import { HighlightStyle, indentUnit, syntaxHighlighting } from '@codemirror/language'
 import { tags as t } from '@lezer/highlight'
-import { completeAnyWord } from '@codemirror/autocomplete'
+import { completeAnyWord, snippet, snippetCompletion, type CompletionContext } from '@codemirror/autocomplete'
+import { lintGutter, setDiagnostics } from '@codemirror/lint'
 import { cpp } from '@codemirror/lang-cpp'
 import { java } from '@codemirror/lang-java'
 import { python } from '@codemirror/lang-python'
@@ -13,13 +14,16 @@ import { javascript } from '@codemirror/lang-javascript'
 import { php } from '@codemirror/lang-php'
 import { StreamLanguage, type LanguageSupport } from '@codemirror/language'
 import { ruby } from '@codemirror/legacy-modes/mode/ruby'
-import { prepare, type Lang, type Prepared, type RunResult } from './run.ts'
+import { canStop, prepare, stop, type Lang, type Prepared, type RunResult } from './run.ts'
 import { onCompilerDownload } from './runners/cpp.ts'
 import { decodeShare, encodeShare, normalize, sameOutput, type Verdict } from './judge.ts'
+import { SNIPPET_PREFIX_RE, SNIPPETS, snippetTemplate, type CustomSnippet } from './snippets.ts'
+import { parseCompileErrors, toCodeMirrorDiagnostics, type ParsedDiagnostic } from './diagnostics.ts'
+import { parseBulkSamples } from './samples.ts'
 import { inject } from '@vercel/analytics'
 
 type Test = { input: string; expected: string }
-type Outcome = { verdict: Verdict | 'ran' | 'running'; result?: RunResult; expected?: string }
+type Outcome = { verdict: Verdict | 'ran' | 'running' | 'stopped'; result?: RunResult; expected?: string }
 type RightTab = 'all' | 'io' | 'tests'
 type MobileView = 'editor' | 'io' | 'tests'
 type Theme = 'auto' | 'dark' | 'light'
@@ -140,7 +144,7 @@ echo $a + $b, "\\n";
 `,
 }
 const VERDICT_TEXT: Record<Outcome['verdict'], string> = {
-  AC: 'Accepted', WA: 'Wrong answer', TLE: 'Time limit exceeded', RE: 'Runtime error', CE: 'Compile error', ran: 'Finished', running: 'Running',
+  AC: 'Accepted', WA: 'Wrong answer', TLE: 'Time limit exceeded', RE: 'Runtime error', CE: 'Compile error', ran: 'Finished', running: 'Running', stopped: 'Stopped',
 }
 const FONT_SIZES = [13, 14, 16, 20]
 
@@ -160,7 +164,12 @@ let stdin: string = load('stdin', '2 3\n')
 let tests: Test[] = load('tests', [])
 let outcomes: (Outcome | undefined)[] = []
 let cache: { key: string; prepared: Prepared } | undefined
+let lastRun: { input: string; stdout: string } | null = null
 let busy = false
+let activeRunLang: Lang | undefined
+let runSeq = 0
+let stopRequested = false
+let cancelWait: (() => void) | undefined
 let starting = true // the startup setLang() below replaces the document; that is not an edit, so keep a share link's hash
 const started = new Set<Lang>()
 let previousWorkspace: {
@@ -185,6 +194,8 @@ const serviceWorkerReady: Promise<unknown> =
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T
 const statusEl = $('#status')
 const compileErrorEl = $('#compile-error')
+const jumpErrorBtn = $<HTMLButtonElement>('#jump-error')
+let errorTargetPos: number | null = null
 const progressStripEl = $('#progress-strip')
 const progressFillEl = $('#progress-fill')
 const listEl = $('#test-list')
@@ -285,7 +296,33 @@ const EDITOR_LANGS: Record<Lang, () => LanguageSupport | ReturnType<typeof Strea
 }
 // The C, C++, Java, PHP and Ruby modes bring no completions of their own, so suggest the words already in the file.
 const words = EditorState.languageData.of(() => [{ autocomplete: completeAnyWord }])
-const languageFor = (l: Lang) => ['c', 'cpp', 'java', 'php', 'ruby'].includes(l) ? [EDITOR_LANGS[l](), words] : EDITOR_LANGS[l]()
+let customSnippets: CustomSnippet[] = load('custom-snippets', [])
+
+function snippetsForLang(targetLang: Lang) {
+  const custom = customSnippets
+    .filter((s) => s.lang === targetLang)
+    .map((s) => ({ id: s.id, prefix: s.prefix, title: s.title, desc: `Custom ${NAMES[targetLang]} snippet`, code: s.code, custom: true }))
+  const builtins = SNIPPETS.map((s) => ({ id: s.id, prefix: s.prefix, title: s.title, desc: s.desc, code: s.code[targetLang], custom: false }))
+  return [...custom, ...builtins]
+}
+
+function completeSnippets(ctx: CompletionContext) {
+  const word = ctx.matchBefore(/[A-Za-z_][A-Za-z0-9_-]*/)
+  if (!word || (word.from === word.to && !ctx.explicit)) return null
+  return {
+    from: word.from,
+    options: snippetsForLang(lang).map((s) =>
+      snippetCompletion(snippetTemplate(s.code), { label: s.prefix, detail: s.title, type: 'snippet' }),
+    ),
+    validFor: /^[A-Za-z0-9_-]*$/,
+  }
+}
+
+const snippetSource = EditorState.languageData.of(() => [{ autocomplete: completeSnippets }])
+
+const languageFor = (l: Lang) => ['c', 'cpp', 'java', 'php', 'ruby'].includes(l)
+  ? [EDITOR_LANGS[l](), words, snippetSource]
+  : [EDITOR_LANGS[l](), snippetSource]
 
 const view = new EditorView({
   doc: code[lang],
@@ -295,6 +332,7 @@ const view = new EditorView({
       { key: 'Mod-Enter', run: () => { jumpButton($('#run')); runCode(); return true }, shift: () => { jumpButton($('#run-all')); runTests(); return true } },
     ])),
     basicSetup,
+    lintGutter(),
     indentUnit.of('    '),
     language.of(languageFor(lang)),
     wrapCompartment.of([]),
@@ -307,6 +345,10 @@ const view = new EditorView({
         code[lang] = u.state.doc.toString()
         if (!starting) clearUrlHashIfShared()
         persist('code:' + lang, code[lang], 'code')
+        if (errorTargetPos !== null) {
+          errorTargetPos = u.changes.mapPos(errorTargetPos, 1)
+          jumpErrorBtn.textContent = `Jump to line ${u.state.doc.lineAt(errorTargetPos).number}`
+        }
       }
     }),
   ],
@@ -329,9 +371,11 @@ function setLang(next: Lang, clearStatus = true) {
   langSelect.value = lang
   $('#file-name').textContent = FILE_NAMES[lang]
   outcomes = []
-  setCompileError()
+  lastRun = null
+  clearCompileDiagnostics()
   showRun()
   renderTests()
+  renderSnippets()
   if (clearStatus) setStatus('')
 }
 
@@ -427,7 +471,7 @@ function renderTests() {
   setBusy(busy)
 }
 
-const timeText = (o: Outcome) => o.result && o.verdict !== 'TLE' ? `${Math.max(1, Math.round(o.result.ms))} ms` : ''
+const timeText = (o: Outcome) => o.result && o.verdict !== 'TLE' && o.verdict !== 'stopped' ? `${Math.max(1, Math.round(o.result.ms))} ms` : ''
 
 function showRun(o?: Outcome) {
   runnerEl.dataset.verdict = o?.verdict ?? ''
@@ -449,6 +493,7 @@ function showRun(o?: Outcome) {
   stderrEl.hidden = !err
   $('#copy-output').hidden = !out
   $('#download-output').hidden = !out
+  $('#save-to-tests').hidden = !lastRun
 }
 
 function showOutcome(i: number, o: Outcome) {
@@ -477,17 +522,27 @@ function showOutcome(i: number, o: Outcome) {
 }
 
 function verdictOf(r: RunResult, expected: string): Outcome['verdict'] {
+  if (r.status === 'stopped') return 'stopped'
   if (r.status === 'timeout') return 'TLE'
   if (r.status === 'runtime_error') return 'RE'
   if (!expected.trim()) return 'ran'
   return sameOutput(expected, r.stdout) ? 'AC' : 'WA'
 }
 
-function setBusy(on: boolean) {
+// While busy, Run (and the mobile Run) turns into Stop; Java can't be stopped, so it stays disabled then.
+function setBusy(on: boolean, runningLang = activeRunLang) {
   const changed = busy !== on
   busy = on
+  activeRunLang = on ? runningLang : undefined
   if (!on) progressStripEl.hidden = true
-  for (const b of document.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('#run, #mobile-run, #run-all, #mobile-run-tests, #add-test, .run-one, .remove, #lang, #restore-workspace')) {
+  for (const b of document.querySelectorAll<HTMLButtonElement>('#run, #mobile-run')) {
+    b.querySelector('.run-label')!.textContent = on ? 'Stop' : 'Run'
+    b.setAttribute('aria-label', on ? 'Stop' : 'Run')
+    b.classList.toggle('primary', !on)
+    b.classList.toggle('stop', on)
+    b.disabled = on && (!runningLang || !canStop(runningLang))
+  }
+  for (const b of document.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('#run-all, #mobile-run-tests, #add-test, .run-one, .remove, #lang, #restore-workspace')) {
     b.disabled = on
   }
   // An open command palette shows language commands as disabled while busy; redraw it when that changes.
@@ -504,23 +559,82 @@ function showResults(panel: 'io' | 'tests') {
   if (workbenchEl.dataset.rightTab !== 'all' && workbenchEl.dataset.rightTab !== panel) setRightTab(panel)
 }
 
+function stopActiveRun() {
+  if (!busy || !activeRunLang || !canStop(activeRunLang)) return
+  stopRequested = true
+  runSeq++
+  cancelWait?.()
+  stop(activeRunLang)
+  setStatus('Stopped.')
+}
+
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`
 
+function clearCompileDiagnostics() {
+  setCompileError()
+  jumpErrorBtn.hidden = true
+  errorTargetPos = null
+  view.dispatch(setDiagnostics(view.state, []))
+}
+
+function applyDiagnostics(parsed: ParsedDiagnostic[]) {
+  const diagnostics = toCodeMirrorDiagnostics(view.state.doc, parsed)
+  view.dispatch(setDiagnostics(view.state, diagnostics))
+  if (diagnostics.length) {
+    const errIdx = parsed.findIndex((d) => d.severity === 'error')
+    const target = diagnostics[errIdx >= 0 ? errIdx : 0]
+    errorTargetPos = target.from
+    jumpErrorBtn.textContent = `Jump to line ${view.state.doc.lineAt(errorTargetPos).number}`
+    jumpErrorBtn.hidden = false
+  } else {
+    errorTargetPos = null
+    jumpErrorBtn.hidden = true
+  }
+}
+
+function applyRunDiagnostics(runLang: Lang, r: RunResult) {
+  const fromErr = parseCompileErrors(runLang, r.stderr)
+  applyDiagnostics(fromErr.length ? fromErr : parseCompileErrors(runLang, r.stdout))
+}
+
+jumpErrorBtn.onclick = () => {
+  if (errorTargetPos === null) return
+  setMobileView('editor') // on phones the editor is a separate view
+  const pos = Math.max(0, Math.min(view.state.doc.length, errorTargetPos))
+  view.dispatch({
+    selection: { anchor: pos },
+    effects: EditorView.scrollIntoView(pos, { y: 'center' }),
+  })
+  view.focus()
+}
+
 // Compiles once per language and source, and reuses the result for every run after that.
-async function compile(runLang: Lang, source: string): Promise<Prepared> {
+async function compile(runLang: Lang, source: string, seq: number): Promise<Prepared> {
   const key = runLang + '\0' + source
-  if (cache?.key === key) return cache.prepared
+  if (cache?.key === key) {
+    if ('compileError' in cache.prepared) applyDiagnostics(parseCompileErrors(runLang, cache.prepared.compileError))
+    return cache.prepared
+  }
   // On a first visit the service worker may not control the page yet; toolchains fetched before it does
   // never reach the cache, and offline would then be broken until the next visit.
-  await serviceWorkerReady
+  await Promise.race([
+    serviceWorkerReady,
+    new Promise<void>((resolve) => {
+      if (seq !== runSeq || stopRequested) return resolve()
+      cancelWait = resolve
+    }),
+  ]).finally(() => { cancelWait = undefined })
+  if (seq !== runSeq || stopRequested) return { stopped: true }
   setStatus(started.has(runLang) || runLang === 'js' ? `Compiling ${NAMES[runLang]}...`
     : `Starting ${NAMES[runLang]} for the first time. This downloads its toolchain once.`)
   const t0 = performance.now()
   const prepared = await prepare(runLang, source)
+  if (seq !== runSeq || stopRequested || 'stopped' in prepared) return { stopped: true }
   started.add(runLang)
   cache = { key, prepared }
   if ('compileError' in prepared) {
     setCompileError(prepared.compileError)
+    applyDiagnostics(parseCompileErrors(runLang, prepared.compileError))
     setStatus('Compile error. Fix the code and run again.')
   } else {
     setCompileError()
@@ -535,20 +649,36 @@ const crashed = (runLang: Lang, e: unknown) =>
 // Run once with the Input box: the main action.
 async function runCode() {
   if (busy) return
-  setBusy(true)
-  showResults('io')
-  setCompileError()
-  showRun({ verdict: 'running' })
+  stopRequested = false
+  const seq = ++runSeq
   const runLang = lang
+  setBusy(true, runLang)
+  showResults('io')
+  setStatus('')
+  clearCompileDiagnostics()
+  lastRun = null
+  showRun({ verdict: 'running' })
+  const runStdin = stdin
   try {
-    const prepared = await compile(runLang, code[runLang])
+    const prepared = await compile(runLang, code[runLang], seq)
+    if ('stopped' in prepared || seq !== runSeq || stopRequested) {
+      setStatus('Stopped.')
+      return showRun({ verdict: 'stopped' })
+    }
     if ('compileError' in prepared) {
       setCompileError(prepared.compileError)
       return showRun({ verdict: 'CE' })
     }
-    const r = await prepared.run(stdin, TIME_LIMIT[runLang])
+    const r = await prepared.run(runStdin, TIME_LIMIT[runLang])
+    if (r.status === 'stopped' || seq !== runSeq || stopRequested) {
+      setStatus('Stopped.')
+      return showRun({ verdict: 'stopped' })
+    }
+    if (r.status === 'runtime_error') applyRunDiagnostics(runLang, r)
+    if (r.status === 'ok') lastRun = { input: runStdin, stdout: r.stdout }
     showRun({ verdict: verdictOf(r, ''), result: r })
   } catch (e) {
+    lastRun = null
     showRun()
     crashed(runLang, e)
   } finally {
@@ -558,14 +688,22 @@ async function runCode() {
 
 async function runTests(indices = tests.map((_, i) => i)) {
   if (busy || !indices.length) return
-  setBusy(true)
+  stopRequested = false
+  const seq = ++runSeq
+  const runLang = lang
+  setBusy(true, runLang)
   showResults('tests')
-  setCompileError()
+  setStatus('')
+  clearCompileDiagnostics()
   const snapshot = indices.map((i) => ({ i, input: tests[i].input, expected: tests[i].expected }))
   for (const tc of snapshot) showOutcome(tc.i, { verdict: 'running' })
-  const runLang = lang
   try {
-    const prepared = await compile(runLang, code[runLang])
+    const prepared = await compile(runLang, code[runLang], seq)
+    if ('stopped' in prepared || seq !== runSeq || stopRequested) {
+      for (const i of indices) showOutcome(i, { verdict: 'stopped' })
+      setStatus('Stopped.')
+      return
+    }
     if ('compileError' in prepared) {
       setCompileError(prepared.compileError)
       for (const tc of snapshot) showOutcome(tc.i, { verdict: 'CE' })
@@ -573,6 +711,14 @@ async function runTests(indices = tests.map((_, i) => i)) {
     }
     for (const tc of snapshot) {
       const r = await prepared.run(tc.input, TIME_LIMIT[runLang])
+      if (r.status === 'stopped' || seq !== runSeq || stopRequested) {
+        showOutcome(tc.i, { verdict: 'stopped' })
+        for (const t of snapshot) if (outcomes[t.i]?.verdict === 'running') outcomes[t.i] = undefined
+        renderTests()
+        setStatus('Stopped.')
+        return
+      }
+      if (r.status === 'runtime_error') applyRunDiagnostics(runLang, r)
       showOutcome(tc.i, { verdict: verdictOf(r, tc.expected), result: r, expected: tc.expected })
     }
     const judged = snapshot.filter((tc) => tc.expected.trim())
@@ -785,8 +931,12 @@ const getCommands = (): Command[] => [
   // Most Used & Important
   { id: 'run', label: 'Run with Standard Input (Ctrl + Enter)', category: 'Execute', pinned: true, run: () => runCode() },
   { id: 'run-all', label: 'Run All Sample Tests (Ctrl + Shift + Enter)', category: 'Execute', pinned: true, run: () => runTests() },
+  { id: 'stop', label: 'Stop the Running Program', category: 'Execute', pinned: true, disabled: () => !busy || !activeRunLang || !canStop(activeRunLang), run: () => stopActiveRun() },
   { id: 'zen', label: 'Toggle Zen Focus Mode (Ctrl + B)', category: 'Layout', pinned: true, isActive: () => workbenchEl.dataset.zen === 'true', run: () => setZenMode(workbenchEl.dataset.zen !== 'true') },
   { id: 'share', label: 'Copy Share Link', category: 'Share', pinned: true, run: () => $('#share').click() },
+  { id: 'snippets', label: 'Open Snippets', category: 'Editor', run: () => { cmdDialog.close(); $('#snippets-button').click() } },
+  { id: 'scratchpad', label: 'Open Scratchpad & Problem Timer', category: 'Tools', run: () => { cmdDialog.close(); $('#scratchpad-button').click() } },
+  { id: 'paste-samples', label: 'Paste Sample Tests', category: 'Tests', run: () => { cmdDialog.close(); openBulkPanel() } },
   { id: 'wrap', label: 'Toggle Word Wrap', category: 'Appearance', pinned: true, isActive: () => studio.wrap, run: () => saveStudio({ wrap: !studio.wrap }) },
   { id: 'lines', label: 'Toggle Line Numbers', category: 'Appearance', pinned: true, isActive: () => studio.lines, run: () => saveStudio({ lines: !studio.lines }) },
   // Appearance & Editor Surface
@@ -972,8 +1122,41 @@ $('#reset-template').onclick = () => {
   setStatus(`Reset ${NAMES[lang]} starter template.`)
 }
 
-$('#run').onclick = (e) => { jumpButton(e.currentTarget as HTMLElement); runCode() }
-$('#mobile-run').onclick = runCode
+$('#save-to-tests').onclick = () => {
+  if (!lastRun) return
+  tests.push({ input: lastRun.input, expected: lastRun.stdout })
+  const saved = save('tests', tests)
+  renderTests()
+  setStatus(saved
+    ? `Saved run as Test ${tests.length}.`
+    : `Saved run as Test ${tests.length}. Too large to keep after a reload.`)
+}
+
+const bulkPanelEl = $('#bulk-panel')
+const bulkInputEl = $<HTMLTextAreaElement>('#bulk-input')
+function openBulkPanel() {
+  showResults('tests')
+  bulkPanelEl.hidden = false
+  bulkInputEl.focus()
+}
+$('#toggle-bulk').onclick = () => { if (bulkPanelEl.hidden) openBulkPanel(); else bulkPanelEl.hidden = true }
+$('#cancel-bulk').onclick = () => { bulkPanelEl.hidden = true }
+$('#apply-bulk').onclick = () => {
+  const parsed = parseBulkSamples(bulkInputEl.value)
+  if (!parsed.length) return setStatus('Could not detect Input / Output blocks.')
+  tests.push(...parsed)
+  const saved = save('tests', tests)
+  bulkInputEl.value = ''
+  bulkPanelEl.hidden = true
+  renderTests()
+  const count = `${parsed.length} ${parsed.length === 1 ? 'test' : 'tests'}`
+  setStatus(saved
+    ? `Imported ${count}.`
+    : `Imported ${count}. Too large to keep after a reload.`)
+}
+
+$('#run').onclick = (e) => { if (busy) return stopActiveRun(); jumpButton(e.currentTarget as HTMLElement); runCode() }
+$('#mobile-run').onclick = () => { if (busy) stopActiveRun(); else runCode() }
 $('#run-all').onclick = (e) => { jumpButton(e.currentTarget as HTMLElement); runTests() }
 $('#mobile-run-tests').onclick = () => runTests()
 
@@ -1016,7 +1199,8 @@ document.addEventListener('keydown', (e) => {
     setZenMode(workbenchEl.dataset.zen !== 'true')
     return
   }
-  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.defaultPrevented) {
+  // A modal dialog (the scratchpad) owns the keyboard, so Ctrl+Enter typed there must not run the code behind it.
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.defaultPrevented && !document.querySelector(':modal')) {
     e.preventDefault()
     if (e.shiftKey) { jumpButton($('#run-all')); runTests() }
     else { jumpButton($('#run')); runCode() }
@@ -1075,6 +1259,202 @@ $('#restore-workspace').onclick = () => {
 $('#dismiss-share-banner').onclick = () => {
   previousWorkspace = null
   $('#share-banner').hidden = true
+}
+
+const snippetsDialog = $<HTMLDialogElement>('#snippets-dialog')
+const snippetSearch = $<HTMLInputElement>('#snippet-search')
+const snippetForm = $<HTMLFormElement>('#custom-snippet-form')
+const snippetPrefixInput = $<HTMLInputElement>('#custom-snippet-prefix')
+const snippetTitleInput = $<HTMLInputElement>('#custom-snippet-title')
+const snippetCodeInput = $<HTMLTextAreaElement>('#custom-snippet-code')
+const expandedSnippets = new Set<string>()
+
+function insertSnippetTemplate(template: string, title: string) {
+  const sel = view.state.selection.main
+  snippet(snippetTemplate(template))(view, null, sel.from, sel.to)
+  snippetsDialog.close()
+  view.focus()
+  setStatus(`Inserted "${title}" snippet.`)
+}
+
+function renderSnippets() {
+  $('#snippets-lang').textContent = NAMES[lang]
+  const q = snippetSearch.value.trim().toLowerCase()
+  const items = snippetsForLang(lang).filter(
+    (s) => !q || s.title.toLowerCase().includes(q) || s.prefix.toLowerCase().includes(q) || s.desc.toLowerCase().includes(q),
+  )
+  const list = $('#snippet-list')
+  if (!items.length) {
+    const empty = document.createElement('li')
+    empty.className = 'snippet-empty'
+    empty.textContent = 'No snippets match your search.'
+    list.replaceChildren(empty)
+    return
+  }
+  list.replaceChildren(...items.map((item) => {
+    const li = document.createElement('li')
+    li.className = 'snippet-item'
+    const row = document.createElement('div')
+    row.className = 'snippet-row'
+
+    const meta = document.createElement('div')
+    meta.className = 'snippet-meta'
+    const title = document.createElement('span')
+    title.className = 'snippet-title'
+    title.textContent = item.title
+    const prefix = document.createElement('code')
+    prefix.className = 'snippet-prefix'
+    prefix.textContent = item.prefix
+    const desc = document.createElement('span')
+    desc.className = 'snippet-desc'
+    desc.textContent = item.desc
+    const head = document.createElement('div')
+    head.className = 'snippet-head'
+    head.append(title, prefix)
+    meta.append(head, desc)
+
+    const actions = document.createElement('div')
+    actions.className = 'snippet-actions'
+    const insertBtn = document.createElement('button')
+    insertBtn.type = 'button'
+    insertBtn.className = 'small'
+    insertBtn.textContent = 'Insert'
+    insertBtn.onclick = () => insertSnippetTemplate(item.code, item.title)
+
+    const previewBtn = document.createElement('button')
+    previewBtn.type = 'button'
+    previewBtn.className = 'small'
+    const open = expandedSnippets.has(item.id)
+    previewBtn.textContent = open ? 'Hide' : 'Preview'
+    previewBtn.onclick = () => {
+      if (expandedSnippets.has(item.id)) expandedSnippets.delete(item.id)
+      else expandedSnippets.add(item.id)
+      renderSnippets()
+    }
+    actions.append(insertBtn, previewBtn)
+
+    if (item.custom) {
+      const delBtn = document.createElement('button')
+      delBtn.type = 'button'
+      delBtn.className = 'small'
+      delBtn.textContent = 'Delete'
+      delBtn.onclick = () => {
+        customSnippets = customSnippets.filter((s) => s.id !== item.id)
+        const saved = save('custom-snippets', customSnippets)
+        expandedSnippets.delete(item.id)
+        renderSnippets()
+        if (!saved) setStatus('Deleted snippet, but browser storage is full.')
+      }
+      actions.append(delBtn)
+    }
+
+    row.append(meta, actions)
+    li.append(row)
+    if (open) {
+      const pre = document.createElement('pre')
+      pre.className = 'snippet-preview'
+      pre.textContent = item.code.trimEnd()
+      li.append(pre)
+    }
+    return li
+  }))
+}
+
+$('#snippets-button').onclick = () => {
+  snippetSearch.value = ''
+  snippetForm.hidden = true
+  renderSnippets()
+  snippetsDialog.showModal()
+}
+$('#close-snippets').onclick = () => snippetsDialog.close()
+snippetsDialog.onclick = (e) => {
+  if (e.target !== snippetsDialog || e.detail === 0) return
+  const r = snippetsDialog.getBoundingClientRect()
+  if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) snippetsDialog.close()
+}
+snippetSearch.oninput = renderSnippets
+snippetPrefixInput.oninput = () => snippetPrefixInput.setCustomValidity('')
+
+$('#new-snippet').onclick = () => {
+  const sel = view.state.selection.main
+  snippetCodeInput.value = sel.empty ? '' : view.state.doc.sliceString(sel.from, sel.to)
+  snippetPrefixInput.value = ''
+  snippetPrefixInput.setCustomValidity('')
+  snippetTitleInput.value = ''
+  snippetForm.hidden = false
+  snippetPrefixInput.focus()
+}
+$('#cancel-custom-snippet').onclick = () => { snippetForm.hidden = true }
+snippetForm.onsubmit = (e) => {
+  e.preventDefault()
+  const prefix = snippetPrefixInput.value.trim()
+  const title = snippetTitleInput.value.trim()
+  const body = snippetCodeInput.value
+  if (!SNIPPET_PREFIX_RE.test(prefix)) {
+    snippetPrefixInput.setCustomValidity('Prefix must start with a letter or _, followed by letters, digits, _ or -.')
+    snippetPrefixInput.reportValidity()
+    snippetPrefixInput.focus()
+    return
+  }
+  if (!title || !body.trim()) return
+  customSnippets.unshift({ id: `custom-${Date.now()}`, prefix, title, lang, code: body })
+  const saved = save('custom-snippets', customSnippets)
+  snippetForm.hidden = true
+  renderSnippets()
+  setStatus(saved
+    ? `Saved snippet "${prefix}" for ${NAMES[lang]}.`
+    : `Saved snippet "${prefix}" for ${NAMES[lang]}. Too large to keep after a reload.`)
+}
+
+const scratchpadDialog = $<HTMLDialogElement>('#scratchpad-dialog')
+const scratchpadEl = $<HTMLTextAreaElement>('#scratchpad')
+const stopwatchDisplay = $('#stopwatch-display')
+const stopwatchToggleBtn = $<HTMLButtonElement>('#stopwatch-toggle')
+let swElapsedMs = 0
+let swStartedAt: number | null = null
+let swTimer: number | undefined
+
+function renderStopwatch() {
+  const totalSec = Math.floor((swElapsedMs + (swStartedAt !== null ? performance.now() - swStartedAt : 0)) / 1000)
+  const hrs = Math.floor(totalSec / 3600)
+  const mins = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0')
+  const secs = String(totalSec % 60).padStart(2, '0')
+  stopwatchDisplay.textContent = hrs > 0 ? `${hrs}:${mins}:${secs}` : `${mins}:${secs}`
+  stopwatchToggleBtn.textContent = swStartedAt !== null ? 'Pause' : swElapsedMs > 0 ? 'Resume' : 'Start'
+}
+
+stopwatchToggleBtn.onclick = () => {
+  if (swStartedAt !== null) {
+    swElapsedMs += performance.now() - swStartedAt
+    swStartedAt = null
+    clearInterval(swTimer)
+  } else {
+    swStartedAt = performance.now()
+    swTimer = window.setInterval(renderStopwatch, 250)
+  }
+  renderStopwatch()
+}
+
+$('#stopwatch-reset').onclick = () => {
+  swStartedAt = null
+  swElapsedMs = 0
+  clearInterval(swTimer)
+  renderStopwatch()
+}
+
+scratchpadEl.value = load<string>('scratchpad', '')
+scratchpadEl.oninput = () => { $('#scratchpad-unsaved').hidden = save('scratchpad', scratchpadEl.value) }
+renderStopwatch()
+
+$('#scratchpad-button').onclick = () => {
+  scratchpadDialog.showModal()
+  scratchpadEl.focus()
+}
+$('#close-scratchpad').onclick = () => scratchpadDialog.close()
+// Close on a backdrop click only. Clicks on the dialog's padding also target the dialog, so check the position.
+scratchpadDialog.onclick = (e) => {
+  const r = scratchpadDialog.getBoundingClientRect()
+  if (e.target === scratchpadDialog && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) scratchpadDialog.close()
 }
 
 // A share link overrides what this browser had saved.

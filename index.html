@@ -75,7 +75,7 @@
 
         <button type="button" id="run" class="primary run-cta" aria-label="Run" title="Compile and run (Ctrl + Enter)">
           <span class="run-glyph" aria-hidden="true"></span>
-          <span>Run</span>
+          <span class="run-label">Run</span>
           <kbd>Ctrl + Enter</kbd>
         </button>
 
@@ -126,6 +126,20 @@
           </svg>
         </button>
 
+        <button type="button" id="snippets-button" class="rail-btn" aria-label="Snippets" title="Snippets">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="16 18 22 12 16 6" />
+            <polyline points="8 6 2 12 8 18" />
+          </svg>
+        </button>
+
+        <button type="button" id="scratchpad-button" class="rail-btn" aria-label="Scratchpad" title="Scratchpad &amp; problem timer">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 20h9" />
+            <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+          </svg>
+        </button>
+
         <button type="button" id="download-code" class="rail-btn rail-bottom" aria-label="Download source file" title="Download Source File">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -171,6 +185,7 @@
             <div id="progress-fill" class="progress-rail-fill"></div>
           </div>
 
+          <button type="button" id="jump-error" class="ghost-btn small" hidden>Jump to line</button>
           <pre id="compile-error" class="compile-error-box" hidden></pre>
 
           <div class="workbench-scroll">
@@ -196,6 +211,7 @@
                     <span class="metric-readout tabular" id="run-time"></span>
                   </div>
                   <div class="header-tools">
+                    <button type="button" id="save-to-tests" class="ghost-btn" hidden>+ Test</button>
                     <button type="button" id="copy-output" class="ghost-btn" hidden>Copy</button>
                     <button type="button" id="download-output" class="ghost-btn" hidden>Download</button>
                   </div>
@@ -211,11 +227,20 @@
               <div class="section-header">
                 <h2 id="tests-title" class="editorial-label">Sample Tests</h2>
                 <div class="header-tools">
+                  <button type="button" id="toggle-bulk" class="ghost-btn small">Paste samples</button>
                   <button type="button" id="run-all" class="glass-pill small" aria-label="Run all tests" title="Run all sample tests (Ctrl + Shift + Enter)">
                     <span>Run all tests</span>
                     <kbd>Ctrl + Shift + Enter</kbd>
                   </button>
                   <button type="button" id="add-test" class="glass-pill small">+ Add test</button>
+                </div>
+              </div>
+
+              <div id="bulk-panel" class="bulk-panel" hidden>
+                <textarea id="bulk-input" spellcheck="false" aria-label="Pasted samples" placeholder="Paste Codeforces / AtCoder samples (Input ... Output ...)"></textarea>
+                <div class="bulk-actions">
+                  <button type="button" id="cancel-bulk" class="ghost-btn small">Cancel</button>
+                  <button type="button" id="apply-bulk" class="primary small">Import tests</button>
                 </div>
               </div>
 
@@ -231,7 +256,7 @@
 
     <!-- Mobile Sticky Bottom Run Bar (< 768px) -->
     <div class="mobile-run-bar">
-      <button type="button" id="mobile-run" class="primary mobile-run-btn">Run</button>
+      <button type="button" id="mobile-run" class="primary mobile-run-btn"><span class="run-label">Run</span></button>
       <button type="button" id="mobile-run-tests" class="mobile-run-btn">Run tests</button>
     </div>
 
@@ -242,6 +267,59 @@
         <kbd>Esc</kbd>
       </div>
       <ul id="cmd-list" class="cmd-list" role="listbox"></ul>
+    </dialog>
+
+    <dialog id="snippets-dialog" aria-labelledby="snippets-title">
+      <div class="snippets-head">
+        <h2 id="snippets-title">Snippets (<span id="snippets-lang">C++</span>)</h2>
+        <div class="snippets-head-actions">
+          <button type="button" id="new-snippet" class="small">+ New snippet</button>
+          <button type="button" id="close-snippets" class="small">Close</button>
+        </div>
+      </div>
+      <input type="search" id="snippet-search" placeholder="Filter snippets by name or prefix..." aria-label="Filter snippets" />
+      <form id="custom-snippet-form" class="snippet-form" hidden>
+        <div class="snippet-form-row">
+          <label>Prefix <input type="text" id="custom-snippet-prefix" placeholder="e.g. dbg" pattern="[A-Za-z_][A-Za-z0-9_\-]*" title="Start with a letter or _, then letters, digits, _ or -" required /></label>
+          <label>Title <input type="text" id="custom-snippet-title" placeholder="e.g. Debug print" required /></label>
+        </div>
+        <label>Code (supports ${1:placeholder} tab stops)
+          <textarea id="custom-snippet-code" rows="4" spellcheck="false" placeholder="cout << ${1:x} << '\n';" required></textarea>
+        </label>
+        <div class="snippet-form-actions">
+          <button type="button" id="cancel-custom-snippet" class="small">Cancel</button>
+          <button type="submit" class="primary small">Save snippet</button>
+        </div>
+      </form>
+      <ul id="snippet-list" class="snippet-list"></ul>
+    </dialog>
+
+    <dialog id="scratchpad-dialog" aria-labelledby="scratchpad-title">
+      <div class="scratchpad-head">
+        <h2 id="scratchpad-title">Scratchpad &amp; Timer</h2>
+        <button type="button" id="close-scratchpad" class="small">Close</button>
+      </div>
+      <div class="stopwatch-bar" aria-label="Problem stopwatch">
+        <span class="stopwatch-label">Problem timer</span>
+        <span id="stopwatch-display" class="stopwatch-time">00:00</span>
+        <div class="stopwatch-actions">
+          <button type="button" id="stopwatch-toggle" class="small">Start</button>
+          <button type="button" id="stopwatch-reset" class="small">Reset</button>
+        </div>
+      </div>
+      <textarea id="scratchpad" spellcheck="false" placeholder="Jot complexity, recurrences, or edge cases (saved locally)..."></textarea>
+      <p id="scratchpad-unsaved" role="alert" hidden>These notes are too large to save in this browser. They will be lost after a reload.</p>
+      <details class="complexity-ref">
+        <summary>Time complexity guide (~10⁸ ops/s)</summary>
+        <div class="complexity-grid">
+          <span>N ≤ 11</span><span>O(N!)</span>
+          <span>N ≤ 22</span><span>O(2ᴺ)</span>
+          <span>N ≤ 400</span><span>O(N³)</span>
+          <span>N ≤ 5,000</span><span>O(N²)</span>
+          <span>N ≤ 2×10⁵</span><span>O(N log N)</span>
+          <span>N ≤ 10⁷</span><span>O(N)</span>
+        </div>
+      </details>
     </dialog>
 
     <script type="module" src="/src/main.ts"></script>

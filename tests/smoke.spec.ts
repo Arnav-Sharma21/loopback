@@ -356,3 +356,240 @@ test('Run and Run tests show their results on mobile, in Zen mode, and from the 
   await expect(page.locator('#stdout')).toBeVisible()
   await expect(page.locator('#stdout')).toHaveText('5\n')
 })
+
+test('snippets: create custom snippet with placeholders, reload, insert via prefix, and isolate by language', async ({ page }) => {
+  await open(page, 'cpp', '', [])
+  await page.getByRole('button', { name: 'Snippets' }).click()
+  await expect(page.locator('#custom-snippet-form')).toBeHidden()
+  await page.getByRole('button', { name: '+ New snippet' }).click()
+  await expect(page.locator('#custom-snippet-form')).toBeVisible()
+  await page.locator('#cancel-custom-snippet').click()
+  await expect(page.locator('#custom-snippet-form')).toBeHidden()
+
+  // Invalid prefix like "123" must be rejected rather than saved.
+  await page.getByRole('button', { name: '+ New snippet' }).click()
+  await page.locator('#custom-snippet-prefix').fill('123')
+  await page.locator('#custom-snippet-title').fill('Invalid')
+  await page.locator('#custom-snippet-code').fill('int x = 1;')
+  await page.getByRole('button', { name: 'Save snippet' }).click()
+  await expect(page.locator('#custom-snippet-form')).toBeVisible()
+  await expect(page.locator('#snippet-list')).not.toContainText('Invalid')
+
+  await page.locator('#custom-snippet-prefix').fill('mysum')
+  await page.locator('#custom-snippet-title').fill('Custom sum helper')
+  await page.locator('#custom-snippet-code').fill('long long ${1:val} = ${2:42};')
+  await page.getByRole('button', { name: 'Save snippet' }).click()
+  await expect(page.locator('#custom-snippet-form')).toBeHidden()
+  await expect(page.locator('#snippet-list')).toContainText('Custom sum helper')
+
+  // Built-in snippet inserts and moves cursor inside/after it (not left at position 0 before it).
+  await page.locator('#snippet-list > li', { hasText: 'Binary Search' }).getByRole('button', { name: 'Insert' }).click()
+  await page.keyboard.type('1')
+  await page.keyboard.press('Tab')
+  await page.keyboard.type('maxN')
+  await expect(page.locator('.cm-content')).toContainText('long long lo = 1, hi = maxN, ans = -1;')
+
+  await page.reload()
+  await page.locator('.cm-content').click()
+  await page.keyboard.press('Control+End')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('mysum')
+  await expect(page.locator('.cm-tooltip-autocomplete')).toContainText('mysum')
+  await page.locator('.cm-tooltip-autocomplete li', { hasText: 'mysum' }).click()
+  await page.keyboard.type('ans')
+  await page.keyboard.press('Tab')
+  await page.keyboard.type('99')
+  await expect(page.locator('.cm-content')).toContainText('long long ans = 99;')
+
+  // Language isolation & escaping: saving selected Ruby interpolation keeps #{x} intact on insert.
+  await page.locator('#lang').selectOption('ruby')
+  await page.locator('.cm-content').click()
+  await page.keyboard.press('Control+a')
+  await page.keyboard.type('puts "#{x}"')
+  await page.keyboard.press('Control+a')
+  await page.getByRole('button', { name: 'Snippets' }).click()
+  await expect(page.locator('#snippet-list')).not.toContainText('Custom sum helper')
+  await page.getByRole('button', { name: '+ New snippet' }).click()
+  await page.locator('#custom-snippet-prefix').fill('interp')
+  await page.locator('#custom-snippet-title').fill('Ruby interpolation')
+  await page.getByRole('button', { name: 'Save snippet' }).click()
+  await expect(page.locator('#snippet-list')).toContainText('Ruby interpolation')
+  // Clicking padding inside the dialog must not close it.
+  await page.locator('#snippets-dialog').click({ position: { x: 4, y: 4 } })
+  await expect(page.locator('#snippets-dialog')).toHaveAttribute('open', '')
+  await page.locator('#close-snippets').click()
+  await page.locator('.cm-content').click()
+  await page.keyboard.press('Control+a')
+  await page.keyboard.type('interp')
+  await expect(page.locator('.cm-tooltip-autocomplete')).toContainText('interp')
+  await page.locator('.cm-tooltip-autocomplete li', { hasText: 'interp' }).click()
+  await expect(page.locator('.cm-content')).toContainText('puts "#{x}"')
+  // Inserted from the dialog, a body with no tab stops leaves the caret after it.
+  await page.getByRole('button', { name: 'Snippets' }).click()
+  await page.locator('#snippet-list > li', { hasText: 'Ruby interpolation' }).getByRole('button', { name: 'Insert' }).click()
+  await page.keyboard.type(' # end')
+  await expect(page.locator('.cm-content')).toContainText('puts "#{x}"puts "#{x}" # end')
+})
+
+test('scratchpad notes persist across reload and stopwatch counts and resets cleanly', async ({ page }) => {
+  await open(page, 'js', 'print(1)', [])
+  await page.getByRole('button', { name: 'Scratchpad' }).click()
+  await page.locator('#scratchpad').fill('O(N log N) DP transition')
+  await page.locator('#scratchpad').press('Control+Enter')
+  await page.locator('#scratchpad-dialog').click({ position: { x: 4, y: 4 } }) // the dialog's padding, not the backdrop
+  await expect(page.locator('#scratchpad-dialog')).toBeVisible()
+  await page.locator('#stopwatch-toggle').click()
+  await expect(page.locator('#stopwatch-display')).not.toHaveText('00:00')
+  await page.locator('#stopwatch-toggle').click()
+  await expect(page.locator('#stopwatch-toggle')).toHaveText('Resume')
+  await page.locator('#stopwatch-reset').click()
+  await expect(page.locator('#stopwatch-display')).toHaveText('00:00')
+  await expect(page.locator('#run-verdict')).toBeEmpty() // Control+Enter in the scratchpad did not run the code
+
+  await page.reload()
+  await page.getByRole('button', { name: 'Scratchpad' }).click()
+  await expect(page.locator('#scratchpad')).toHaveValue('O(N log N) DP transition')
+})
+
+test('scratchpad says when the notes are too large to save', async ({ page }) => {
+  await page.addInitScript(() => {
+    const setItem = Storage.prototype.setItem
+    Storage.prototype.setItem = function (key: string, value: string) {
+      if (key === 'loopback:scratchpad') throw new DOMException('Quota exceeded', 'QuotaExceededError')
+      setItem.call(this, key, value)
+    }
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Scratchpad' }).click()
+  await expect(page.locator('#scratchpad-unsaved')).toBeHidden()
+  await page.locator('#scratchpad').fill('O(N) two pointers')
+  await expect(page.locator('#scratchpad-unsaved')).toBeVisible()
+})
+
+test('compile errors show inline editor markers and jump to error line, then clear when fixed', async ({ page }) => {
+  // Warning on line 2 precedes error on line 3: Jump must target the first error (line 3), not the warning.
+  await open(page, 'cpp', 'int main() {\n    int unused = 0;\n    return x;\n}\n', [])
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect(page.locator('#run-verdict')).toHaveText('Compile error')
+  await expect(page.locator('.cm-lintRange-error')).toBeVisible()
+  await expect(page.locator('#jump-error')).toHaveText('Jump to line 3')
+  await page.locator('#jump-error').click()
+  await expect(page.locator('.cm-content')).toBeFocused()
+  await expect(page.locator('.cm-line').nth(2)).toHaveClass(/cm-activeLine/)
+
+  // Inserting blank lines above the error shifts both the marker and the jump target.
+  await page.locator('.cm-line').first().click()
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('#jump-error')).toHaveText('Jump to line 5')
+  await page.locator('#jump-error').click()
+  await expect(page.locator('.cm-line').nth(4)).toHaveClass(/cm-activeLine/)
+  await expect(page.locator('.cm-line').nth(4)).toContainText('return x;')
+
+  // PHP parse errors land on stdout; verify inline marker + jump target still appear.
+  await open(page, 'php', '<?php\necho ;\n', [])
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect(page.locator('#run-verdict')).toHaveText('Runtime error')
+  await expect(page.locator('.cm-lintRange-error')).toBeVisible()
+  await expect(page.locator('#jump-error')).toHaveText('Jump to line 2')
+
+  await open(page, 'cpp', PROGRAMS.cpp.good, [])
+  await page.locator('#stdin').fill('2 3\n')
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect(page.locator('#stdout')).toHaveText('5\n')
+  await expect(page.locator('.cm-lintRange-error')).toHaveCount(0)
+  await expect(page.locator('#jump-error')).toBeHidden()
+})
+
+test('+ Test saves the executed input even if stdin is edited afterwards, and Paste samples imports tests', async ({ page }) => {
+  await open(page, 'js', PROGRAMS.js.good, [])
+  await expect(page.locator('#bulk-panel')).toBeHidden()
+  await page.locator('#stdin').fill('10 15\n')
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect(page.locator('#stdout')).toHaveText('25\n')
+
+  await page.locator('#stdin').fill('99 99\n')
+  await page.locator('#save-to-tests').click()
+  await expect(page.locator('#status')).toHaveText('Saved run as Test 1.')
+  await expect(page.locator('#test-list > li')).toHaveCount(1)
+  await expect(page.locator('#test-list > li').first().locator('.input')).toHaveValue('10 15\n')
+  await expect(page.locator('#test-list > li').first().locator('.expected')).toHaveValue('25\n')
+
+  await page.locator('#toggle-bulk').click()
+  await expect(page.locator('#bulk-panel')).toBeVisible()
+  await page.locator('#cancel-bulk').click()
+  await expect(page.locator('#bulk-panel')).toBeHidden()
+
+  await page.locator('#toggle-bulk').click()
+  await page.locator('#bulk-input').fill('Input\nCopy\n1 2\nOutput\nCopy\n3\n')
+  await page.locator('#apply-bulk').click()
+  await expect(page.locator('#bulk-panel')).toBeHidden()
+  await expect(page.locator('#status')).toHaveText('Imported 1 test.')
+  await expect(page.locator('#test-list > li')).toHaveCount(2)
+  await expect(page.locator('#test-list > li').nth(1).locator('.input')).toHaveValue('1 2\n')
+  await expect(page.locator('#test-list > li').nth(1).locator('.expected')).toHaveValue('3\n')
+
+  await page.getByRole('button', { name: 'Run all tests' }).click()
+  await expect(verdict(page, 0)).toHaveText('Accepted')
+  await expect(verdict(page, 1)).toHaveText('Accepted')
+
+  // Warn when localStorage quota is exceeded.
+  await page.evaluate(() => {
+    Storage.prototype.setItem = () => { throw new DOMException('Quota exceeded', 'QuotaExceededError') }
+  })
+  await page.locator('#save-to-tests').click()
+  await expect(page.locator('#status')).toContainText('Too large to keep after a reload.')
+  await page.locator('#toggle-bulk').click()
+  await page.locator('#bulk-input').fill('Input\n3 4\nOutput\n7\n')
+  await page.locator('#apply-bulk').click()
+  await expect(page.locator('#status')).toContainText('Too large to keep after a reload.')
+})
+
+test('stop button terminates an infinite loop and allows running again cleanly', async ({ page }) => {
+  await open(page, 'js', PROGRAMS.js.good, [{ input: 'loop\n', expected: '' }, { input: '2 3\n', expected: '5\n' }])
+  await page.locator('#stdin').fill('loop\n')
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  const stopBtn = page.getByRole('button', { name: 'Stop', exact: true })
+  await expect(stopBtn).toBeVisible()
+  await stopBtn.click()
+  await expect(page.locator('#run-verdict')).toHaveText('Stopped')
+  await expect(page.locator('#status')).toHaveText('Stopped.')
+  await expect(page.getByRole('button', { name: 'Run', exact: true })).toBeVisible()
+
+  await page.locator('#stdin').fill('20 22\n')
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect(page.locator('#stdout')).toHaveText('42\n')
+  await expect(page.locator('#run-verdict')).toHaveText('Finished')
+  await expect(page.locator('#status')).not.toHaveText('Stopped.')
+
+  await page.getByRole('button', { name: 'Run all tests' }).click()
+  await expect(stopBtn).toBeVisible()
+  await stopBtn.click()
+  await expect(verdict(page, 0)).toHaveText('Stopped')
+
+  await page.locator('#test-list > li').first().locator('textarea').first().fill('4 5\n')
+  await page.locator('#test-list > li').first().locator('textarea').nth(1).fill('9\n')
+  await page.getByRole('button', { name: 'Run all tests' }).click()
+  await expect(verdict(page, 0)).toHaveText('Accepted')
+  await expect(verdict(page, 1)).toHaveText('Accepted')
+})
+
+test('on a phone, Run turns into Stop in the run bar, and Jump to line opens the Code view', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open(page, 'js', PROGRAMS.js.good, [])
+  await page.locator('.mobile-seg-btn[data-mobile-view="io"]').click()
+  await page.locator('#stdin').fill('loop\n')
+  await page.locator('#mobile-run').click()
+  const stop = page.getByRole('button', { name: 'Stop', exact: true })
+  await expect(stop).toBeVisible()
+  await stop.click()
+  await expect(page.locator('#run-verdict')).toHaveText('Stopped')
+
+  await open(page, 'ts', 'print(1)\nconst x: = 5;', [])
+  await page.locator('#mobile-run').click()
+  await expect(page.locator('#jump-error')).toHaveText('Jump to line 2')
+  await page.locator('#jump-error').click()
+  await expect(page.locator('.cm-content')).toBeVisible()
+  await expect(page.locator('.cm-content')).toBeFocused()
+})
