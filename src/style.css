@@ -14,6 +14,7 @@
   --ac: light-dark(#1a7f4b, #5ccb8f);
   --wa: light-dark(#9a6200, #f2b84b);
   --re: light-dark(#c0392b, #ff7a70);
+  --on-re: light-dark(#ffffff, #0e2233);
   --tle: light-dark(#6a4bd1, #b59cff);
   --err-text: light-dark(#a3261b, #ffc2bc);
   --err-bg: light-dark(rgba(192, 57, 43, 0.07), rgba(255, 122, 112, 0.08));
@@ -67,6 +68,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 
 .primary { background: var(--mark); border-color: var(--mark); color: var(--on-mark); font-weight: 600; }
 .primary:hover:not(:disabled) { border-color: var(--paper); }
+.stop { background: var(--re); border-color: var(--re); color: var(--on-re); font-weight: 600; }
+.stop:hover:not(:disabled) { border-color: var(--paper); }
 
 /* Header */
 .bar {
@@ -142,11 +145,18 @@ kbd { font: 12px var(--font-code); color: var(--muted); }
 #stderr:empty { display: none; }
 #runner[data-verdict="RE"] .verdict, #runner[data-verdict="CE"] .verdict { color: var(--re); }
 #runner[data-verdict="TLE"] .verdict { color: var(--tle); }
-#runner[data-verdict="running"] .verdict { color: var(--muted); }
+#runner[data-verdict="running"] .verdict, #runner[data-verdict="stopped"] .verdict { color: var(--muted); }
 
 /* Sample tests: second, for contest problems */
 .tests { margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--line); }
+.bulk-panel:not([hidden]) { display: grid; gap: 8px; margin-bottom: 14px; }
+.bulk-panel textarea { min-height: 110px; width: 100%; }
+.bulk-actions { display: flex; justify-content: flex-end; gap: 8px; }
 #no-tests { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
+
+#jump-error {
+  margin-bottom: 6px;
+}
 
 #compile-error {
   margin: 0 0 14px;

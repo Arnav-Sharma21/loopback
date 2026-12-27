@@ -1,50 +1,51 @@
 name: PR check
 
-# pull_request_target runs this file from main with a token that can comment, also on pull requests from forks.
-# That is safe only because nothing here checks out or runs the pull request's code. Keep it that way: no
-# actions/checkout, no npm, and the pull request text is only read as data inside the script.
+# GitHub blocks pull_request_target on public repositories by default, so this runs on a schedule from main instead.
+# It only reads pull request text through the API and never checks out or runs pull request code. Keep it that way:
+# no actions/checkout, no npm, and the pull request text is only read as data inside the script.
 on:
-  pull_request_target:
-    types: [opened, reopened, edited]
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
 
 permissions:
   pull-requests: write
 
 jobs:
   check:
-    if: github.event.pull_request.user.type != 'Bot'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/github-script@v9
         with:
           script: |
-            const pr = context.payload.pull_request
             const MARK = '<!-- loopback-pr-check -->'
             // GitHub's closing keywords: "Fixes #12", "closes #12", "Resolved #12".
             const linked = (text) => [...(text ?? '').matchAll(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d+)\b/gi)].map((m) => Number(m[1]))
 
-            const issues = [...new Set(linked(pr.body))]
-            const notes = []
-            if (!issues.length) {
-              notes.push(`This pull request does not link an issue. Add \`Fixes #<number>\` to the description. If there is no issue yet, please open one first, as [CONTRIBUTING.md](https://github.com/${context.repo.owner}/${context.repo.repo}/blob/main/CONTRIBUTING.md) explains.`)
-            } else {
-              const open = await github.paginate(github.rest.pulls.list, { ...context.repo, state: 'open', per_page: 100 })
+            const open = await github.paginate(github.rest.pulls.list, { ...context.repo, state: 'open', per_page: 100 })
+            for (const pr of open) {
+              if (pr.user.type === 'Bot') continue
+              const issues = [...new Set(linked(pr.body))]
+              const notes = []
+              if (!issues.length) {
+                notes.push(`This pull request does not link an issue. Add \`Fixes #<number>\` to the description. If there is no issue yet, please open one first, as [CONTRIBUTING.md](https://github.com/${context.repo.owner}/${context.repo.repo}/blob/main/CONTRIBUTING.md) explains.`)
+              }
               for (const n of issues) {
                 const others = open.filter((p) => p.number !== pr.number && linked(p.body).includes(n))
                 if (others.length) {
                   notes.push(`Issue #${n} already has an open pull request: ${others.map((p) => `#${p.number}`).join(', ')}. Only one can be merged. Please compare them, and coordinate on the issue before you continue.`)
                 }
               }
-            }
 
-            const comments = await github.paginate(github.rest.issues.listComments, { ...context.repo, issue_number: pr.number, per_page: 100 })
-            const mine = comments.find((c) => c.user.type === 'Bot' && c.body.startsWith(MARK))
-            const body = `${MARK}\n${notes.map((n) => `- ${n}`).join('\n')}`
-            if (notes.length && !mine) {
-              await github.rest.issues.createComment({ ...context.repo, issue_number: pr.number, body })
-            } else if (notes.length && mine.body !== body) {
-              await github.rest.issues.updateComment({ ...context.repo, comment_id: mine.id, body })
-            } else if (!notes.length && mine) {
-              await github.rest.issues.deleteComment({ ...context.repo, comment_id: mine.id })
+              const comments = await github.paginate(github.rest.issues.listComments, { ...context.repo, issue_number: pr.number, per_page: 100 })
+              const mine = comments.find((c) => c.user.type === 'Bot' && c.body.startsWith(MARK))
+              const body = `${MARK}\n${notes.map((n) => `- ${n}`).join('\n')}`
+              if (notes.length && !mine) {
+                await github.rest.issues.createComment({ ...context.repo, issue_number: pr.number, body })
+              } else if (notes.length && mine.body !== body) {
+                await github.rest.issues.updateComment({ ...context.repo, comment_id: mine.id, body })
+              } else if (!notes.length && mine) {
+                await github.rest.issues.deleteComment({ ...context.repo, comment_id: mine.id })
+              }
             }
