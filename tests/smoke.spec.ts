@@ -304,3 +304,32 @@ test('+ Test saves the executed input even if stdin is edited afterwards, and Pa
   await page.locator('#apply-bulk').click()
   await expect(page.locator('#status')).toContainText('Too large to keep after a reload.')
 })
+
+test('stop button terminates an infinite loop and allows running again cleanly', async ({ page }) => {
+  await open(page, 'js', PROGRAMS.js.good, [{ input: 'loop\n', expected: '' }, { input: '2 3\n', expected: '5\n' }])
+  await page.locator('#stdin').fill('loop\n')
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  const stopBtn = page.getByRole('button', { name: 'Stop', exact: true })
+  await expect(stopBtn).toBeVisible()
+  await stopBtn.click()
+  await expect(page.locator('#run-verdict')).toHaveText('Stopped')
+  await expect(page.locator('#status')).toHaveText('Stopped.')
+  await expect(page.getByRole('button', { name: 'Run', exact: true })).toBeVisible()
+
+  await page.locator('#stdin').fill('20 22\n')
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect(page.locator('#stdout')).toHaveText('42\n')
+  await expect(page.locator('#run-verdict')).toHaveText('Finished')
+  await expect(page.locator('#status')).not.toHaveText('Stopped.')
+
+  await page.getByRole('button', { name: 'Run all tests' }).click()
+  await expect(stopBtn).toBeVisible()
+  await stopBtn.click()
+  await expect(verdict(page, 0)).toHaveText('Stopped')
+
+  await page.locator('#test-list > li').first().locator('textarea').first().fill('4 5\n')
+  await page.locator('#test-list > li').first().locator('textarea').nth(1).fill('9\n')
+  await page.getByRole('button', { name: 'Run all tests' }).click()
+  await expect(verdict(page, 0)).toHaveText('Accepted')
+  await expect(verdict(page, 1)).toHaveText('Accepted')
+})
