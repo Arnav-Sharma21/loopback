@@ -604,3 +604,32 @@ test('on a phone, Run turns into Stop in the run bar, and Jump to line opens the
   await expect(page.locator('.cm-content')).toBeVisible()
   await expect(page.locator('.cm-content')).toBeFocused()
 })
+
+test('pixel favicon, apple-touch-icon, and manifest serve the LOOP_ORBIT branding', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.locator('#pixel-logo rect')).toHaveCount(109)
+
+  const iconHref = await page.locator('link[rel="icon"]').getAttribute('href')
+  const appleHref = await page.locator('link[rel="apple-touch-icon"]').getAttribute('href')
+  const manifestHref = await page.locator('link[rel="manifest"]').getAttribute('href')
+  expect(iconHref).toBe('icon.svg')
+  expect(appleHref).toBe('apple-touch-icon.png')
+  expect(manifestHref).toBe('manifest.webmanifest')
+
+  const [iconRes, appleRes, manifestRes] = await Promise.all([
+    page.request.get('/icon.svg'),
+    page.request.get('/apple-touch-icon.png'),
+    page.request.get('/manifest.webmanifest'),
+  ])
+  expect(iconRes.status()).toBe(200)
+  expect(appleRes.status()).toBe(200)
+  expect(manifestRes.status()).toBe(200)
+
+  const svgText = await iconRes.text()
+  expect(svgText).not.toMatch(/<script/i)
+  expect(svgText).toContain('fill="#09090a"')
+
+  const manifest = await manifestRes.json()
+  expect(manifest.background_color).toBe('#09090a')
+  expect(manifest.theme_color).toBe('#09090a')
+})

@@ -2,7 +2,8 @@
 // ponytail: vendor files aren't content-hashed, so bump CACHE when a toolchain version changes.
 // Java's CheerpJ runtime comes from its CDN with Range requests and isn't cached, so Java needs a connection.
 // v3: drops any cache a program could have rewritten before the runner lockdown (src/runners/lockdown.ts).
-const CACHE = "loopback-v3";
+// v4: invalidates the old cached favicon so browsers pick up the pixel emblem and apple-touch-icon.
+const CACHE = "loopback-v4";
 
 // The first visit loads the page before this worker controls it, so precache the shell and what it references;
 // workers and toolchains load later and get cached on the way through.

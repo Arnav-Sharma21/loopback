@@ -19,6 +19,7 @@ import { onCompilerDownload } from './runners/cpp.ts'
 import { decodeShare, encodeShare, firstDifference, normalize, verdictOf, type Verdict } from './judge.ts'
 import { SNIPPET_PREFIX_RE, SNIPPETS, snippetTemplate, type CustomSnippet } from './snippets.ts'
 import { parseCompileErrors, toCodeMirrorDiagnostics, type ParsedDiagnostic } from './diagnostics.ts'
+import { LOOP_ORBIT } from './logo.ts'
 import { parseBulkSamples } from './samples.ts'
 import { inject } from '@vercel/analytics'
 
@@ -1231,11 +1232,7 @@ const PIXEL_GLYPHS: Record<string, string[]> = {
   c: ['0000', '0000', '0111', '1000', '1000', '1000', '0111', '0000'],
   k: ['1000', '1000', '1001', '1010', '1100', '1010', '1001', '0000'],
 }
-// An 8x8 emblem of two opposing cycle arrows.
-const LOOP_ORBIT: [number, number][] = [
-  [1, 2], [1, 1], [2, 0], [3, 0], [4, 0], [5, 0], [6, 1], [6, 2], [7, 2], [6, 3], [5, 2],
-  [6, 5], [6, 6], [5, 7], [4, 7], [3, 7], [2, 7], [1, 6], [1, 5], [0, 5], [1, 4], [2, 5],
-]
+// Pixel wordmark uses LOOP_ORBIT imported from ./logo.ts so the site and favicon stay in sync.
 
 function populatePixelSvg(svg: SVGSVGElement) {
   const pixel = (x: number, y: number) => {
