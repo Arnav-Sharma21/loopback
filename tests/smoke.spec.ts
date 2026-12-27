@@ -265,15 +265,33 @@ test('scratchpad notes persist across reload and stopwatch counts and resets cle
   await open(page, 'js', 'print(1)', [])
   await page.getByRole('button', { name: 'Scratchpad' }).click()
   await page.locator('#scratchpad').fill('O(N log N) DP transition')
+  await page.locator('#scratchpad').press('Control+Enter')
+  await page.locator('#scratchpad-dialog').click({ position: { x: 4, y: 4 } }) // the dialog's padding, not the backdrop
+  await expect(page.locator('#scratchpad-dialog')).toBeVisible()
   await page.locator('#stopwatch-toggle').click()
-  await page.waitForTimeout(1150)
-  expect(await page.locator('#stopwatch-display').textContent()).not.toBe('00:00')
+  await expect(page.locator('#stopwatch-display')).not.toHaveText('00:00')
   await page.locator('#stopwatch-toggle').click()
   await expect(page.locator('#stopwatch-toggle')).toHaveText('Resume')
   await page.locator('#stopwatch-reset').click()
   await expect(page.locator('#stopwatch-display')).toHaveText('00:00')
+  await expect(page.locator('#run-verdict')).toBeEmpty() // Control+Enter in the scratchpad did not run the code
 
   await page.reload()
   await page.getByRole('button', { name: 'Scratchpad' }).click()
   await expect(page.locator('#scratchpad')).toHaveValue('O(N log N) DP transition')
+})
+
+test('scratchpad says when the notes are too large to save', async ({ page }) => {
+  await page.addInitScript(() => {
+    const setItem = Storage.prototype.setItem
+    Storage.prototype.setItem = function (key: string, value: string) {
+      if (key === 'loopback:scratchpad') throw new DOMException('Quota exceeded', 'QuotaExceededError')
+      setItem.call(this, key, value)
+    }
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Scratchpad' }).click()
+  await expect(page.locator('#scratchpad-unsaved')).toBeHidden()
+  await page.locator('#scratchpad').fill('O(N) two pointers')
+  await expect(page.locator('#scratchpad-unsaved')).toBeVisible()
 })
