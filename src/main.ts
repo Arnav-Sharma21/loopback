@@ -1236,6 +1236,44 @@ $<HTMLButtonElement>('#share').onclick = async (e) => {
   }, 1500)
 }
 
+// ---- Pixel wordmark (static): a loop emblem, then "loopback" in 8-pixel-high glyphs ----
+const PIXEL_GLYPHS: Record<string, string[]> = {
+  l: ['010', '010', '010', '010', '010', '010', '011', '000'],
+  o: ['0000', '0000', '0110', '1001', '1001', '1001', '0110', '0000'],
+  p: ['0000', '0000', '1110', '1001', '1001', '1110', '1000', '1000'],
+  b: ['1000', '1000', '1110', '1001', '1001', '1001', '1110', '0000'],
+  a: ['0000', '0000', '0111', '0001', '0111', '1001', '0111', '0000'],
+  c: ['0000', '0000', '0111', '1000', '1000', '1000', '0111', '0000'],
+  k: ['1000', '1000', '1001', '1010', '1100', '1010', '1001', '0000'],
+}
+// An 8x8 emblem of two opposing cycle arrows.
+const LOOP_ORBIT: [number, number][] = [
+  [1, 2], [1, 1], [2, 0], [3, 0], [4, 0], [5, 0], [6, 1], [6, 2], [7, 2], [6, 3], [5, 2],
+  [6, 5], [6, 6], [5, 7], [4, 7], [3, 7], [2, 7], [1, 6], [1, 5], [0, 5], [1, 4], [2, 5],
+]
+
+function populatePixelSvg(svg: SVGSVGElement) {
+  const pixel = (x: number, y: number) => {
+    const r = document.createElementNS('http://www.w3.org/2000/svg', 'rect')
+    r.setAttribute('x', (x + 0.07).toFixed(2))
+    r.setAttribute('y', (y + 0.07).toFixed(2))
+    r.setAttribute('width', '0.86')
+    r.setAttribute('height', '0.86')
+    r.setAttribute('rx', '0.1')
+    r.classList.add(`px-r${Math.min(y, 6)}`) // rows shade from paper to muted, top to bottom
+    svg.appendChild(r)
+  }
+  for (const [x, y] of LOOP_ORBIT) pixel(x, y)
+  let cursorX = 11
+  for (const ch of 'loopback') {
+    const rows = PIXEL_GLYPHS[ch]
+    rows.forEach((row, y) => [...row].forEach((bit, x) => { if (bit === '1') pixel(cursorX + x, y) }))
+    cursorX += rows[0].length + 1
+  }
+  svg.setAttribute('viewBox', `0 0 ${cursorX - 1} 8`)
+}
+populatePixelSvg(document.querySelector<SVGSVGElement>('#pixel-logo')!)
+
 $('#wordmark-link').addEventListener('click', (e) => {
   e.preventDefault()
   ;(e.currentTarget as HTMLElement).blur()

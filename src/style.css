@@ -474,11 +474,19 @@ kbd {
   transition: transform 420ms var(--spring-bounce);
 }
 
-.wordmark h1 {
-  margin: 0;
-  font: 700 18px/1 var(--font-mono);
-  letter-spacing: -0.03em;
+.pixel-logo {
+  display: block;
+  height: 22px;
+  width: auto;
 }
+
+.pixel-logo .px-r0,
+.pixel-logo .px-r1 { fill: var(--paper); }
+.pixel-logo .px-r2,
+.pixel-logo .px-r3 { fill: color-mix(in srgb, var(--paper) 84%, var(--muted)); }
+.pixel-logo .px-r4,
+.pixel-logo .px-r5 { fill: color-mix(in srgb, var(--paper) 64%, var(--muted)); }
+.pixel-logo .px-r6 { fill: var(--muted); }
 
 .wordmark:hover {
   transform: translateY(-1px) scale(1.03);
@@ -1699,6 +1707,10 @@ body[data-ghost="true"] .side-rail:focus-within {
   .rail-bottom {
     margin-top: 0;
     margin-left: auto;
+  }
+
+  .pixel-logo {
+    height: 16px;
   }
 
   .bar-left,
